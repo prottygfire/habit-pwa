@@ -2665,7 +2665,7 @@ function squatWeekSum(logs, date) { return moveWeekSum(logs, date, SQUAT_NAME); 
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。
 
-var API_LEVEL = 1;
+var API_LEVEL = 2;
 
 function apiMismatch(backendLevel) { return !(backendLevel >= API_LEVEL); }
 
@@ -2695,6 +2695,23 @@ function loadStatus(rows, loadMs) {
   if (rows === undefined || loadMs === undefined) return { warn: false, text: '還沒有載入紀錄' };
   var warn = rows > 5000 || loadMs > 3000;
   return { warn: warn, text: '紀錄 ' + rows + ' 列・上次載入 ' + loadMs + ' 毫秒' + (warn ? '・⚠ 資料偏多或偏慢，需要時請 Claude 做歷史封存' : '') };
+}
+
+// 佇列裡的紀錄：打勾先在手機生效、背景送出，正常幾秒內就送完。超過 SYNC_GRACE_MS 還沒送出才算「沒同步」，橫幅才該出現
+// （剛打勾、正在送的那幾秒不要閃橫幅）。queue 每筆有 t（排入的毫秒）；沒有 t 的舊資料一律算已過寬限。
+var SYNC_GRACE_MS = 20000;
+function overdueOps(queue, now) {
+  return (queue || []).filter(function (o) { return !o.t || now - o.t > SYNC_GRACE_MS; }).length;
+}
+
+// 送出動作卡住就放掉旗標：flushing 超過 maxMs 還沒結束，視為卡死（網路請求有逾時，正常不會到這裡，這是最後一道保險）
+function flushStuck(flushing, since, now, maxMs) {
+  return !!flushing && now - since > (maxMs || 90000);
+}
+
+// 新的一筆佇列紀錄用的唯一代號：後端用它擋掉「逾時後重送」造成的重複寫入
+function newOpId(now, rnd) {
+  return now.toString(36) + '-' + Math.floor(rnd * 1e9).toString(36);
 }
 
 // 頁面使用次數（只存在手機本機，不上傳）：{ '日期': { 頁面代號: 開了幾次 } }。純函式。

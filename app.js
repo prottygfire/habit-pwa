@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-11-23 v44';
+  var VERSION = '2026-12-02 v45';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -93,14 +93,20 @@
 
   // ---- API ----
 
-  function api(action, payload) {
-    var body = JSON.stringify(Object.assign({ secret: state.cfg.secret, action: action }, payload || {}));
-    return fetch(state.cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, redirect: 'follow' })
+  // Every request has a time limit: on a weak connection (or after the phone put the page to sleep) a fetch can hang for good,
+  // and a hung request used to keep the whole send queue stuck without any error showing.
+  var API_TIMEOUT_MS = { bootstrap: 60000, mutate: 45000 };   // the backend waits up to 20 s for its lock, so 45 s still leaves room
+  function api(action, payload, opId) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, action === 'bootstrap' ? API_TIMEOUT_MS.bootstrap : API_TIMEOUT_MS.mutate) : null;
+    var body = JSON.stringify(Object.assign({ secret: state.cfg.secret, action: action, opId: opId || undefined }, payload || {}));
+    return fetch(state.cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body, redirect: 'follow', signal: ctl ? ctl.signal : undefined })
       .then(function (r) {
         // Google sometimes answers with an HTML error page instead of JSON: that is a hiccup, not a bad request.
-        return r.json().catch(function () { var e = new Error('伺服器暫時沒回應'); e.transient = true; throw e; });
-      }, function () { var e = new Error('連不上伺服器'); e.network = true; throw e; })
+        return r.json().catch(function () { var e = new Error(ctl && ctl.signal.aborted ? '伺服器回應太慢' : '伺服器暫時沒回應'); e.transient = true; throw e; });
+      }, function () { var e = new Error(ctl && ctl.signal.aborted ? '伺服器回應太慢' : '連不上伺服器'); e.network = true; throw e; })
       .then(function (res) {
+        if (timer) clearTimeout(timer);
         if (!res.ok) {
           var e = new Error(res.error === 'unauthorized' ? '暗號不正確' : res.error);
           e.unauthorized = res.error === 'unauthorized';
@@ -108,7 +114,7 @@
           throw e;
         }
         return res;
-      });
+      }, function (e) { if (timer) clearTimeout(timer); throw e; });
   }
 
   // Server-side hiccups (lock timeout while another job writes the sheet, quota, overload): the request is fine, so keep it queued and try again.
@@ -126,19 +132,29 @@
   function setSyncErr(err) {
     if (sync.err === err) return;
     sync.err = err;
-    if (state.tab === 'today') render();
+    updateSyncBanner();
+  }
+  // Redraw only the banner (a full render would cut running animations short). It must follow the queue: before this, the
+  // banner drawn when a check-in was queued stayed on screen after the send had finished, until something else redrew the page.
+  function updateSyncBanner() {
+    if (state.tab !== 'today') return;
+    var old = document.getElementById('syncbanner'), nu = syncBannerNode();
+    if (old && nu) old.replaceWith(nu);
+    else if (old) old.remove();
+    else if (nu) { var v = document.getElementById('view'); if (v) v.insertBefore(nu, v.firstChild); }
   }
   function syncOk() { sync.lastOk = Date.now(); LS.set('habit.syncOk', sync.lastOk); setSyncErr(''); }
-  function syncErrOf(e) { return e.network ? '連不上伺服器' : e.transient ? '伺服器暫時忙碌' : ''; }
+  function syncErrOf(e) { return e.network ? (e.message || '連不上伺服器') : e.transient ? (e.message === '伺服器回應太慢' ? e.message : '伺服器暫時忙碌') : ''; }
 
-  var flushing = false;
+  var flushing = false, flushingSince = 0;
   function flush() {
+    if (flushStuck(flushing, flushingSince, Date.now())) flushing = false;   // last-resort guard: a stuck flag would stop every later send
     if (flushing || !state.cfg || !state.queue.length) return Promise.resolve();
-    flushing = true;
+    flushing = true; flushingSince = Date.now();
     function next() {
       if (!state.queue.length) return Promise.resolve();
       var op = state.queue[0];
-      return api(op.action, op.payload).then(function () {
+      return api(op.action, op.payload, op.id).then(function () {
         state.queue.shift();
         LS.set('habit.queue', state.queue);
         return next();
@@ -150,7 +166,13 @@
       state.queue.shift();
       LS.set('habit.queue', state.queue);
       toast('有一筆沒送出：' + e.message);
-    }).then(function () { flushing = false; });
+    }).then(function () { flushing = false; updateSyncBanner(); });
+  }
+
+  // Send whatever is waiting: called whenever the page comes back, the network returns, and every few seconds while something is queued.
+  function kickFlush() {
+    if (!state.cfg || !state.queue.length || document.hidden) return;
+    flush().then(function () { if (state.tab === 'settings') render(); });
   }
 
   // quiet = background poll: draw again only when the server data really differs from what is on screen.
@@ -169,7 +191,7 @@
         state.data = { ledger: keepLedger, tasks: res.tasks, logs: res.logs, leave: res.leave, goals: res.goals, history: res.history, train: res.train || [], settings: res.settings || {},
           slipItems: res.slipItems || [], slips: res.slips || [], rewards: res.rewards || [], redemptions: res.redemptions || [],
           library: res.library || [], challenges: res.challenges || [], exempts: res.exempts || [],
-          workouts: res.workouts || [], health: res.health || [], checkins: res.checkins || [], strengthMoves: res.strengthMoves || [], strength: res.strength || [], goalMap: res.goalMap || [] };
+          workouts: res.workouts || [], health: res.health || [], screen: res.screen || [], checkins: res.checkins || [], strengthMoves: res.strengthMoves || [], strength: res.strength || [], goalMap: res.goalMap || [] };
         changed = !before || before !== JSON.stringify(Object.assign({}, state.data, { ledger: null }));
         state.rev++;
         LS.set('habit.data', state.data);
@@ -186,7 +208,7 @@
 
   function enqueue(action, payload) {
     state.mutations++;
-    state.queue.push({ action: action, payload: payload });
+    state.queue.push({ action: action, payload: payload, id: newOpId(Date.now(), Math.random()), t: Date.now() });
     LS.set('habit.queue', state.queue);
     LS.set('habit.data', state.data);
     state.rev++;
@@ -955,10 +977,10 @@
   // 今日頁頂端：只在「有沒送出的紀錄、同步失敗、後端不是最新版」時出現；點一下立刻重試
   function syncBannerNode() {
     if (!state.cfg) return null;
-    var txt = syncBannerText(state.queue.length, sync.lastOk ? hhmm(sync.lastOk) : '', sync.err);
+    var txt = syncBannerText(overdueOps(state.queue, Date.now()), sync.lastOk ? hhmm(sync.lastOk) : '', sync.err);
     var mis = sync.apiSeen && apiMismatch(sync.apiLevel) ? apiMismatchText(sync.apiLevel) : '';
     if (!txt && !mis) return null;
-    return h('button', { class: 'card sync-banner', type: 'button', onclick: function () { toast('重試中…'); refresh(false); } },
+    return h('button', { id: 'syncbanner', class: 'card sync-banner', type: 'button', onclick: function () { toast('重試中…'); refresh(false); } },
       txt ? h('div', null, txt) : null, mis ? h('div', { class: 'muted' }, mis) : null, txt ? h('div', { class: 'muted' }, '點一下立刻重試') : null);
   }
 
@@ -1377,6 +1399,25 @@
     return card;
   }
 
+  // 手機使用時間：手機「健康同步」App 從系統的使用情況存取（和數位健康與家長監護同一份資料）每小時傳來
+  function screenCard(t0) {
+    var rows = dget('screen').slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+    var card = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '📱'), '手機使用時間'));
+    if (!rows.length) { card.appendChild(h('div', { class: 'muted' }, '還沒有資料。到手機「健康同步」App 按「5. 授權手機使用時間」，開啟「使用情況存取」後再同步一次。')); return card; }
+    var pts = rows.filter(function (r) { return r.date > addDays(t0, -28) && r.date <= t0 && r.minutes > 0; }).map(function (r) { return { date: r.date, value: r.minutes }; });
+    var last7 = pts.filter(function (p) { return p.date > addDays(t0, -7); }), avg = mean_(last7.map(function (p) { return p.value; }));
+    var tod = rows.filter(function (r) { return r.date === t0; })[0];
+    function hm(m) { return Math.floor(m / 60) + ' 小時 ' + (Math.round(m) % 60) + ' 分'; }
+    card.appendChild(h('div', { class: 'stat' },
+      tod ? h('span', null, '今天 ', h('b', null, hm(tod.minutes))) : null,
+      avg !== null ? h('span', null, '近 7 天平均 ', h('b', null, hm(avg))) : null,
+      tod && tod.unlocks ? h('span', { class: 'muted' }, '解鎖 ' + tod.unlocks + ' 次') : null));
+    var ref = tod || rows[rows.length - 1];
+    if (ref && ref.top) card.appendChild(h('div', { class: 'muted' }, (ref.date === t0 ? '今天' : ref.date.slice(5)) + ' 用最多：' + ref.top));
+    if (pts.length) { card.appendChild(h('div', { class: 'muted', style: 'margin-top:8px' }, '每日使用時間（近 28 天）')); card.appendChild(sparkline(pts, { invert: true, fmt: hm, label: '手機使用時間趨勢' })); }
+    return card;
+  }
+
   function renderHealth() {
     var t0 = today(), hs = dget('health'), nodes = [h('h1', null, '健康趨勢')];
     if (!hs.length) nodes.push(h('p', { class: 'muted' }, '還沒有健康資料。手機的「健康同步」App 會把睡眠、步數、心率、體重傳到試算表「健康」分頁。'));
@@ -1405,6 +1446,8 @@
     var rhrAvg = mean_(rhrPts.slice(-7).map(function (p) { return p.value; })), stepAvg = mean_(stepPts.slice(-7).map(function (p) { return p.value; }));
     nodes.push(trendCard('❤️', '靜止心率', rhrAvg !== null ? '近 7 天平均 ' + Math.round(rhrAvg) + ' bpm（越低通常代表心肺越好、恢復越好）' : '還沒有心率資料', rhrPts, { invert: true, fmt: function (v) { return v + ' bpm'; }, label: '靜止心率趨勢' }));
     nodes.push(trendCard('👟', '步數', stepAvg !== null ? '近 7 天平均 ' + Math.round(stepAvg) + ' 步' : '還沒有步數資料', stepPts, { fmt: function (v) { return Math.round(v) + ' 步'; }, label: '步數趨勢' }));
+
+    nodes.push(screenCard(t0));
 
     var wPts = healthSeries(hs, t0, 90, 'weight'), fPts = healthSeries(hs, t0, 90, 'bodyFat');
     if (wPts.length || fPts.length) {
@@ -3077,9 +3120,10 @@
   });
   document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && state.modal) closeModal(); });
   window.addEventListener('online', function () { refresh(); });
+  setInterval(function () { kickFlush(); updateSyncBanner(); }, 10000);   // retry the queue on its own; also lets the banner appear once an entry has waited past the grace period
   // A tab that stays open and visible (desktop browser) never gets a visibilitychange, so changes made on the phone would not show up:
   // pull again when the window regains focus and once a minute, but only when nothing is being typed or shown over the page.
-  window.addEventListener('focus', function () { if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(true); });
+  window.addEventListener('focus', function () { kickFlush(); if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(true); });
   setInterval(function () {
     var el = document.activeElement, typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
     if (document.hidden || !state.cfg || !state.data || state.modal || state.challenge || typing || state.queue.length || flushing) return;
@@ -3089,6 +3133,7 @@
   var hiddenAt = 0;
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
+    kickFlush();   // a request that was running when the page went to sleep is usually dead: send the queue again at once
     if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) setTimeout(showLaunchReminder, 300);   // came back after a while: same as opening the app
     if (state.openedOn !== today()) { state.openedOn = today(); state.date = today(); state.trainDate = today(); }
     state.date = state.date > today() ? today() : state.date;

@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-23 v49';
+  var VERSION = '2026-12-23 v50';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -638,17 +638,24 @@
   }
 
   // 飲食狀態: tap = +1, tap again = +2, "−" takes one back (same feel as the 小失誤 buttons). 「普通」 and the others exclude each other.
-  function counterModal(m, c) {
-    var t = m.task, date = m.date, done = isDone(t, date, c.idx);
-    var labels = counterLabels(t).map(function (o) { return parseOption(o).base; });
+  // 飲食狀態的按鈕（飲食任務的視窗和記餐費共用）。counts：{選項: 次數}，直接改這個物件
+  function counterCounts(t, date, idx) {
     var counts = {};
-    parseNote(noteOn(t, date, c.idx)).forEach(function (p) { counts[p.base] = p.count > 0 ? p.count : 1; });
-    var row = h('div', { class: 'slips' });
+    parseNote(noteOn(t, date, idx)).forEach(function (p) { counts[p.base] = p.count > 0 ? p.count : 1; });
+    return counts;
+  }
+  function counterBases(t) { return counterLabels(t).map(function (o) { return parseOption(o).base; }); }
+  function counterNote(t, counts) {
+    return counterBases(t).filter(function (l) { return counts[l]; }).map(function (l) { return l === DIET_PLAIN ? l : noteItem(l, counts[l]); }).join('、');
+  }
+  function counterRow(t, counts, onChange) {
+    var labels = counterBases(t), row = h('div', { class: 'slips' });
     function bump(label, delta) {
       var n = Math.max(0, (counts[label] || 0) + delta);
-      if (label === DIET_PLAIN) { n = Math.min(n, 1); if (n) counts = {}; }
+      if (label === DIET_PLAIN) { n = Math.min(n, 1); if (n) Object.keys(counts).forEach(function (k) { delete counts[k]; }); }
       else if (n) delete counts[DIET_PLAIN];
       if (n) counts[label] = n; else delete counts[label];
+      if (onChange) onChange();
       paint();
     }
     function paint() {
@@ -662,11 +669,16 @@
       });
     }
     paint();
+    return row;
+  }
+
+  function counterModal(m, c) {
+    var t = m.task, date = m.date, done = isDone(t, date, c.idx), counts = counterCounts(t, date, c.idx), row = counterRow(t, counts);
     function save() {
-      var items = labels.filter(function (l) { return counts[l]; }).map(function (l) { return l === DIET_PLAIN ? l : noteItem(l, counts[l]); });
-      if (!items.length) { toast('請至少按一項，或選「普通」'); return; }
+      var note = counterNote(t, counts);
+      if (!note) { toast('請至少按一項，或選「普通」'); return; }
       state.modal = null; renderModal();
-      checkTask(t, date, '標準', items.join('、'));
+      checkTask(t, date, '標準', note);
     }
     return modalShell(t.name, h('div', null,
       h('p', { class: 'muted' }, '這餐有什麼就按一下（按兩下算 2，「−」減少）；沒有特別的就按「普通」。'),
@@ -859,11 +871,14 @@
     var q = m.meal || (m.meal = { cid: uuid(), meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false });
     var save = h('button', { class: 'btn primary grow', type: 'submit' }, '記下這餐');
     function send(skipped) {
+      var diet = skipped ? null : q.diet;
+      if (!skipped && onlyDiet(q)) { state.modal = null; renderModal(); saveMealDiet(diet); toast('已更新' + q.meal + '飲食狀態'); return; }
       var entry = mealEntry(m.date, q.meal, q, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
       save.disabled = true; save.textContent = '儲存中…';
       api('ledgerMeal', { clientId: q.cid, entry: entry }).then(function (res) {
         state.modal = null; renderModal();
+        saveMealDiet(diet);
         noteMeal(lg, entry, res.result);
       }).catch(function (e) {
         toast(e.network ? '需要網路才能記錄，內容還在，連上網再按一次' : e.message);
@@ -872,8 +887,8 @@
     }
     var form = h('form', { onsubmit: function (ev) { ev.preventDefault(); send(false); } },
       quickPane(m),
-      quickSeg(MEAL_NAMES, function () { return q.meal; }, function (v) { q.meal = v; }),
-      mealInputs('qm', q),
+      quickSeg(MEAL_NAMES, function () { return q.meal; }, function (v) { if (v === q.meal) return; q.meal = v; redrawModal(); }),
+      mealInputs('qm', q, m.date),
       h('div', { class: 'row', style: 'margin-top:12px' }, save,
         h('button', { class: 'btn', type: 'button', onclick: function () { send(true); } }, '沒吃'),
         h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
@@ -1739,8 +1754,6 @@
 
   // ---- 記錄: 記帳, 餐費, 日記 ----
 
-  var LEDGER_CHIPS = [['🥤', '含糖'], ['🍟', '炸物'], ['🍷', '酒'], ['🍩', '甜點'], ['🥗', '健康餐'], ['🥬', '足量蔬菜'], ['🍎', '水果'], ['🏋', '運動']];
-
   function uuid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random(); }
 
   // 刷卡選哪家銀行的卡，寫進備註，和收支表原本的寫法一樣：「玉山卡」，有補充就「玉山卡；補充」。可以不選，再點一次取消。
@@ -1767,16 +1780,35 @@
   }
 
   // 餐費只打一格「69超商 50綠茶」，金額跟著算；自己改過金額就不再覆蓋。draft: {content, mamount, manual}
-  function mealInputs(prefix, d) {
+  function mealInputs(prefix, d, date) {
     var amt = h('input', { type: 'text', id: prefix + '-amt', inputmode: 'decimal', autocomplete: 'off', value: d.mamount, oninput: function (ev) { d.mamount = ev.target.value; d.manual = ev.target.value.trim() !== ''; } });
     function sync() { if (!d.manual) { var n = mealTotal(d.content); d.mamount = n ? String(n) : ''; amt.value = d.mamount; } }
     var text = h('input', { type: 'text', id: prefix + '-content', autocomplete: 'off', placeholder: '69超商 50綠茶', value: d.content, oninput: function (ev) { d.content = ev.target.value; sync(); } });
     return [h('label', { class: 'f', for: prefix + '-content' }, '吃了什麼（價錢寫在前面，金額自動加總）'), text,
-      h('div', { class: 'flags' }, LEDGER_CHIPS.map(function (c) {
-        return h('button', { class: 'fl', type: 'button', onclick: function () { d.content = d.content ? d.content.replace(/\s+$/, '') + ' ' + c[0] : c[0]; text.value = d.content; sync(); } }, c[0] + c[1]);
-      })),
-      h('label', { class: 'f', for: prefix + '-amt' }, '金額（可自己改）'), amt];
+      h('label', { class: 'f', for: prefix + '-amt' }, '金額（可自己改）'), amt, mealDietBox(d, date)];
   }
+
+  // 記餐費時順便勾這餐的飲食狀態：和「午餐飲食」等任務是同一份紀錄，不寫進收支表的內容。
+  // d.diet：{task, date, counts, touched}；沒動過就每次照最新紀錄重畫，換餐別或日期就換一份。
+  function mealDiet(d, date) {
+    var t = state.data.tasks.filter(function (x) { return x.active && isCounterTask(x) && dietMealOf(x) === d.meal; })[0];
+    if (!t) return (d.diet = null);
+    if (!d.diet || !d.diet.touched || d.diet.task.id !== t.id || d.diet.date !== date) d.diet = { task: t, date: date, counts: counterCounts(t, date, ctx().idx), touched: false };
+    return d.diet;
+  }
+  function mealDietBox(d, date) {
+    var x = mealDiet(d, date);
+    return x && h('div', { class: 'mealdiet' }, h('div', { class: 'muted', style: 'margin:12px 0 6px' }, d.meal + '飲食狀態（可不按；按「記下這餐」才存）'),
+      counterRow(x.task, x.counts, function () { x.touched = true; }));
+  }
+  function saveMealDiet(x) {
+    if (!x || !x.touched) return;
+    var note = counterNote(x.task, x.counts);
+    if (note) checkTask(x.task, x.date, '標準', note);
+    else if (isDone(x.task, x.date, ctx().idx)) uncheckTask(x.task, x.date);
+  }
+  // 只勾狀態、沒打內容也沒打金額：只存飲食狀態，不記帳
+  function onlyDiet(d) { return !!(d.diet && d.diet.touched && !d.content.trim() && !String(d.mamount).trim()); }
 
   // 「沒吃」和你在收支表的寫法一樣：內容 0、金額 0
   function mealEntry(date, meal, d, skipped) { return { date: date, meal: meal, content: skipped ? '0' : d.content, amount: skipped ? '0' : d.mamount }; }
@@ -1921,10 +1953,13 @@
   function mealForm(L0, lg) {
     var d = L0.draft;
     function send(skipped) {
+      var diet = skipped ? null : d.diet;
+      if (!skipped && onlyDiet(d)) { d.diet = null; saveMealDiet(diet); toast('已更新' + d.meal + '飲食狀態'); render(); return; }
       var entry = mealEntry(L0.date, d.meal, d, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
       ledgerSend('meal', 'ledgerMeal', { entry: entry }, function (r) {
-        if (!skipped) { d.content = ''; d.mamount = ''; d.manual = false; }
+        if (!skipped) { d.content = ''; d.mamount = ''; d.manual = false; d.diet = null; }
+        saveMealDiet(diet);
         noteMeal(lg, entry, r);
       });
     }
@@ -1932,7 +1967,7 @@
       h('div', { class: 'seg' }, MEAL_NAMES.map(function (m) {
         return h('button', { class: 'btn' + (d.meal === m ? ' on' : ''), type: 'button', 'aria-pressed': String(d.meal === m), onclick: function () { d.meal = m; render(); } }, m);
       })),
-      mealInputs('m', d),
+      mealInputs('m', d, L0.date),
       h('div', { class: 'row', style: 'margin-top:12px' },
         h('button', { class: 'btn primary grow', type: 'submit', disabled: L0.busy }, L0.busy ? '儲存中…' : '記下這餐'),
         h('button', { class: 'btn', type: 'button', disabled: L0.busy, onclick: function () { send(true); } }, '沒吃')));

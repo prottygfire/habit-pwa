@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-23 v48';
+  var VERSION = '2026-12-23 v49';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -862,9 +862,9 @@
       var entry = mealEntry(m.date, q.meal, q, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
       save.disabled = true; save.textContent = '儲存中…';
-      api('ledgerMeal', { clientId: q.cid, entry: entry }).then(function () {
+      api('ledgerMeal', { clientId: q.cid, entry: entry }).then(function (res) {
         state.modal = null; renderModal();
-        noteMeal(lg, entry);
+        noteMeal(lg, entry, res.result);
       }).catch(function (e) {
         toast(e.network ? '需要網路才能記錄，內容還在，連上網再按一次' : e.message);
         save.disabled = false; save.textContent = '記下這餐';
@@ -1781,13 +1781,14 @@
   // 「沒吃」和你在收支表的寫法一樣：內容 0、金額 0
   function mealEntry(date, meal, d, skipped) { return { date: date, meal: meal, content: skipped ? '0' : d.content, amount: skipped ? '0' : d.mamount }; }
 
-  function noteMeal(lg, entry) {
+  // 舊快取沒有 entries：當成一筆（沒有編號，不能刪），重新載入後就會有
+  function mealEntries(x) { return x.entries || (x.content || x.amount ? [{ id: '', content: x.content, amount: x.amount, done: x.done }] : []); }
+
+  function noteMeal(lg, entry, res) {
     var rows = lg.meals || [], row = rows.filter(function (r) { return r.date === entry.date; })[0];
-    if (!row) { row = { date: entry.date, meals: {} }; MEAL_NAMES.forEach(function (n) { row.meals[n] = { content: '', amount: 0 }; }); rows = rows.concat([row]); }
-    var cur = row.meals[entry.meal], text = entry.content.trim();
-    cur.content = joinMeal(cur.content, text);
-    cur.amount += parseMealAmount(entry.amount);
-    cur.done = false;
+    if (!row) { row = { date: entry.date, meals: {} }; MEAL_NAMES.forEach(function (n) { row.meals[n] = mealView([]); }); rows = rows.concat([row]); }
+    var text = entry.content.trim();
+    row.meals[entry.meal] = mealView(mealEntries(row.meals[entry.meal]).concat([{ id: res.id, content: text, amount: parseMealAmount(entry.amount), done: false }]));
     lg.meals = rows;
     tickByName(/餐費/, entry.date, '');
     toast(text === '0' ? entry.meal + '：沒吃' : '已記下這餐');
@@ -1922,9 +1923,9 @@
     function send(skipped) {
       var entry = mealEntry(L0.date, d.meal, d, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
-      ledgerSend('meal', 'ledgerMeal', { entry: entry }, function () {
+      ledgerSend('meal', 'ledgerMeal', { entry: entry }, function (r) {
         if (!skipped) { d.content = ''; d.mamount = ''; d.manual = false; }
-        noteMeal(lg, entry);
+        noteMeal(lg, entry, r);
       });
     }
     var form = h('form', { class: 'card', onsubmit: function (ev) { ev.preventDefault(); send(false); } },
@@ -2028,36 +2029,44 @@
     return h('div', null, nodes);
   }
 
-  function deleteExpense(lg, e) {
-    if (!confirm('刪除「' + (e.desc || e.category) + ' ' + e.amount + '」？')) return;
-    api('ledgerDelete', { id: e.id }).then(function () {
-      lg.expenses = lg.expenses.filter(function (x) { return x !== e; });
+  // 還沒寫進收支表的才有刪除按鈕。remove：從畫面上拿掉
+  function deleteButton(id, label, remove) {
+    return h('button', { class: 'btn small', type: 'button', 'aria-label': '刪除 ' + label, onclick: function () { deleteEntry(id, label, remove); } }, '刪除');
+  }
+  function deleteEntry(id, label, remove) {
+    if (!confirm('刪除「' + label + '」？')) return;
+    api('ledgerDelete', { id: id }).then(function () {
+      remove();
       toast('已刪除'); render();
     }).catch(function (err) { toast(err.network ? '需要網路才能刪除' : err.message); if (!err.network) loadLedger(); });
   }
 
   function ledgerDayList(L0, lg) {
     var date = L0.date, ex = (lg.expenses || []).filter(function (e) { return e.date === date; });
-    var meal = (lg.meals || []).filter(function (r) { return r.date === date; })[0];
+    var day = (lg.meals || []).filter(function (r) { return r.date === date; })[0], ate = [];
+    if (day) MEAL_NAMES.forEach(function (m) { mealEntries(day.meals[m]).forEach(function (x) { ate.push({ meal: m, x: x }); }); });
     var nodes = [h('h2', null, dateTitle(date) + ' 已記')];
     var spent = 0;
     ex.forEach(function (e) { if (e.type === '支出') spent += e.amount; });
-    if (!ex.length && !meal) nodes.push(h('p', { class: 'muted' }, '這天還沒有用手機記錄。（直接打在 Excel 的不會出現在這裡）'));
+    if (!ex.length && !ate.length) nodes.push(h('p', { class: 'muted' }, '這天還沒有用手機記錄。（直接打在 Excel 的不會出現在這裡）'));
     if (ex.length) {
       nodes.push(h('div', { class: 'card' },
         ex.map(function (e) {
           return h('div', { class: 'row', style: 'margin:6px 0' }, h('div', { class: 'grow' }, (e.type === '收入' ? '＋ ' : '') + (e.desc || e.category), h('div', { class: 'muted' }, e.category + (e.sub ? '・' + e.sub : '') + '・' + (e.account || e.method) + (e.note ? '・' + e.note : '') + ' ', savedChip(e.done))), h('b', null, String(e.amount)),
-            !e.done && e.id ? h('button', { class: 'btn small', type: 'button', 'aria-label': '刪除 ' + (e.desc || e.category), onclick: function () { deleteExpense(lg, e); } }, '刪除') : null);
+            !e.done && e.id ? deleteButton(e.id, (e.desc || e.category) + ' ' + e.amount, function () { lg.expenses = lg.expenses.filter(function (x) { return x.id !== e.id; }); }) : null);
         }),
         h('div', { class: 'muted' }, '支出合計 ' + spent)));
     }
-    if (ex.some(function (e) { return !e.done; }) || (meal && MEAL_NAMES.some(function (m) { var x = meal.meals[m]; return (x.content || x.amount) && !x.done; }))) {
+    if (ex.some(function (e) { return !e.done; }) || ate.some(function (a) { return !a.x.done; })) {
       nodes.push(h('p', { class: 'muted' }, '「待寫入」會在電腦開著、收支表沒開啟時自動寫入，約 10 分鐘一次。'));
     }
-    if (meal) {
-      nodes.push(h('div', { class: 'card' }, MEAL_NAMES.filter(function (m) { return meal.meals[m].content || meal.meals[m].amount; }).map(function (m) {
-        var x = meal.meals[m];
-        return h('div', { class: 'row', style: 'margin:6px 0' }, h('b', null, m), h('div', { class: 'grow' }, x.content === '0' ? '沒吃' : x.content || '—', ' ', savedChip(x.done)), x.amount ? h('span', null, String(x.amount)) : null);
+    if (ate.length) {
+      nodes.push(h('div', { class: 'card' }, ate.map(function (a) {
+        var x = a.x, text = x.content === '0' ? '沒吃' : x.content || '—';
+        return h('div', { class: 'row', style: 'margin:6px 0' }, h('b', null, a.meal), h('div', { class: 'grow' }, text, ' ', savedChip(x.done)), x.amount ? h('span', null, String(x.amount)) : null,
+          !x.done && x.id ? deleteButton(x.id, a.meal + ' ' + text + (x.amount ? ' ' + x.amount : ''), function () {
+            day.meals[a.meal] = mealView(mealEntries(day.meals[a.meal]).filter(function (y) { return y.id !== x.id; }));
+          }) : null);
       })));
     }
     return nodes;

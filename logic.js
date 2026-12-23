@@ -1397,6 +1397,16 @@ function joinMeal(a, b) {
   return !b || b === '0' ? a : a + ' ' + b;
 }
 
+// One meal of one day from its entries [{id, content, amount, done}]: done only when every entry is in the workbook.
+function mealView(entries) {
+  return {
+    content: entries.reduce(function (s, e) { return joinMeal(s, e.content); }, ''),
+    amount: entries.reduce(function (s, e) { return s + e.amount; }, 0),
+    done: entries.every(function (e) { return e.done; }),
+    entries: entries
+  };
+}
+
 // Undo safeSheetText for the computer (it writes plain text cells, no formula risk).
 function plainText_(v) { return String(v === null || v === undefined ? '' : v).replace(/^'(?=[=+\-@])/, ''); }
 
@@ -2734,7 +2744,7 @@ function squatWeekSum(logs, date) { return moveWeekSum(logs, date, SQUAT_NAME); 
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。
 
-var API_LEVEL = 3;
+var API_LEVEL = 4;
 
 function apiMismatch(backendLevel) { return !(backendLevel >= API_LEVEL); }
 

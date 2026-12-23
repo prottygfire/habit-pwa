@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-23 v46';
+  var VERSION = '2026-12-23 v47';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -802,22 +802,28 @@
     return box;
   }
 
+  // 視窗上方的「記帳／餐費」，和「記錄」頁一樣。打到一半的內容放在 m.exp、m.meal，切來切去不會不見。
+  function quickPane(m) {
+    return quickSeg(['記帳', '餐費'], function () { return m.type === 'qmeal' ? '餐費' : '記帳'; }, function (v) { m.type = v === '餐費' ? 'qmeal' : 'qexp'; redrawModal(); });
+  }
+  function redrawModal() { document.getElementById('modal').dataset.key = ''; renderModal(); }
+
   function quickExpenseModal(m) {
     var lg = quickLedger();
     if (!lg) return quickNotReady();
-    var cats = lg.categories.expense, cid = uuid(), q = { category: cats.big[0], method: LS.get('habit.ledger.method', '刷卡'), account: '' };
-    var catSel = h('select', { id: 'q-cat', name: 'category', onchange: function (ev) { q.category = ev.target.value; } }, cats.big.map(function (o) { return h('option', { value: o }, o); }));
-    var desc = h('input', { type: 'text', id: 'q-desc', autocomplete: 'off', 'aria-label': '項目描述' });
-    var amt = h('input', { type: 'text', id: 'q-amt', inputmode: 'decimal', autocomplete: 'off', 'aria-label': '金額' });
+    var q = m.exp || (m.exp = { cid: uuid(), type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), account: '' });
+    var income = q.type === '收入', cats = lg.categories[income ? 'income' : 'expense'];
+    if (cats.big.indexOf(q.category) < 0) q.category = cats.big[0];
+    function text(key, attrs) { return h('input', Object.assign({ type: 'text', autocomplete: 'off', value: q[key], oninput: function (ev) { q[key] = ev.target.value; } }, attrs)); }
     var save = h('button', { class: 'btn primary grow', type: 'submit' }, '記下這筆');
-    var recent = LS.get('habit.ledger.recent', []).filter(function (r) { return r.type === '支出'; }).slice(0, 6);
-    var methodSeg = quickSeg(['刷卡', '現金'], function () { return q.method; }, function (v) { q.method = v; });
+    var recent = LS.get('habit.ledger.recent', []).filter(function (r) { return r.type === q.type; }).slice(0, 6);
     var form = h('form', { onsubmit: function (ev) {
       ev.preventDefault();
-      var entry = { date: m.date, type: '支出', category: q.category, sub: q.sub || '', desc: desc.value.trim(), amount: amt.value, method: q.method, note: '', account: q.account || '' };
+      var entry = { date: m.date, type: q.type, category: q.category, sub: q.sub, desc: q.desc.trim(), amount: q.amount, method: income ? '現金' : q.method, note: '', account: q.account };
       try { expenseRow(entry); } catch (e) { toast(e.message); return; }
+      if (accountProblem(entry)) { toast(accountProblem(entry)); return; }
       save.disabled = true; save.textContent = '寫入中…';
-      api('ledgerExpense', { clientId: cid, entry: entry }).then(function (res) {
+      api('ledgerExpense', { clientId: q.cid, entry: entry }).then(function (res) {
         state.modal = null; renderModal();
         noteExpense(lg, entry, res.result);
       }).catch(function (e) {
@@ -825,17 +831,21 @@
         save.disabled = false; save.textContent = '記下這筆';
       });
     } },
+      quickPane(m),
+      quickSeg(['支出', '收入'], function () { return q.type; }, function (v) { if (v === q.type) return; q.type = v; q.category = ''; q.sub = ''; q.account = ''; redrawModal(); }),
       recent.length ? h('div', null, h('div', { class: 'muted' }, '常用（點一下帶入）'),
         h('div', { class: 'flags' }, recent.map(function (r) {
-          return h('button', { class: 'fl', type: 'button', onclick: function () { q.category = r.category; q.sub = r.sub || ''; q.method = r.method; q.account = r.account || ''; catSel.value = r.category; desc.value = r.desc; amt.value = r.amount; methodSeg.paint(); } }, (r.desc || r.category) + ' ' + r.amount);
+          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(q, { category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, account: r.account || '' }); redrawModal(); } }, (r.desc || r.category) + ' ' + r.amount);
         }))) : null,
-      h('label', { class: 'f', for: 'q-cat' }, '大類'), catSel,
-      h('label', { class: 'f', for: 'q-desc' }, '項目描述'), desc,
-      h('label', { class: 'f', for: 'q-amt' }, '金額'), amt,
-      methodSeg,
+      h('label', { class: 'f', for: 'q-cat' }, '大類'),
+      h('select', { id: 'q-cat', name: 'category', onchange: function (ev) { q.category = ev.target.value; q.sub = ''; } }, cats.big.map(function (o) { return h('option', { value: o, selected: o === q.category }, o); })),
+      h('label', { class: 'f', for: 'q-desc' }, '項目描述'), text('desc', { id: 'q-desc' }),
+      h('label', { class: 'f', for: 'q-amt' }, '金額'), text('amount', { id: 'q-amt', inputmode: 'decimal' }),
+      income ? [h('label', { class: 'f', for: 'q-acc' }, '存到哪個帳戶'), accountSelect('q-acc', q.type, q.account, lg, function (v) { q.account = v; })]
+        : quickSeg(['刷卡', '現金'], function () { return q.method; }, function (v) { q.method = v; }),
       h('div', { class: 'row', style: 'margin-top:12px' }, save,
-        h('button', { class: 'btn', type: 'button', onclick: function () {
-          api('ledgerNoSpend', { clientId: cid, date: m.date }).then(function () { state.modal = null; renderModal(); tickByName(/記帳/, m.date, '今天沒花錢'); toast('好的，記為「沒花錢」'); })
+        income ? null : h('button', { class: 'btn', type: 'button', onclick: function () {
+          api('ledgerNoSpend', { clientId: q.cid, date: m.date }).then(function () { state.modal = null; renderModal(); tickByName(/記帳/, m.date, '今天沒花錢'); toast('好的，記為「沒花錢」'); })
             .catch(function (e) { toast(e.network ? '需要網路' : e.message); });
         } }, '沒花錢'),
         h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
@@ -845,13 +855,13 @@
   function quickMealModal(m) {
     var lg = quickLedger();
     if (!lg) return quickNotReady();
-    var cid = uuid(), q = { meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false };
+    var q = m.meal || (m.meal = { cid: uuid(), meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false });
     var save = h('button', { class: 'btn primary grow', type: 'submit' }, '記下這餐');
     function send(skipped) {
       var entry = mealEntry(m.date, q.meal, q, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
       save.disabled = true; save.textContent = '儲存中…';
-      api('ledgerMeal', { clientId: cid, entry: entry }).then(function () {
+      api('ledgerMeal', { clientId: q.cid, entry: entry }).then(function () {
         state.modal = null; renderModal();
         noteMeal(lg, entry);
       }).catch(function (e) {
@@ -860,12 +870,13 @@
       });
     }
     var form = h('form', { onsubmit: function (ev) { ev.preventDefault(); send(false); } },
+      quickPane(m),
       quickSeg(MEAL_NAMES, function () { return q.meal; }, function (v) { q.meal = v; }),
       mealInputs('qm', q),
       h('div', { class: 'row', style: 'margin-top:12px' }, save,
         h('button', { class: 'btn', type: 'button', onclick: function () { send(true); } }, '沒吃'),
         h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
-    return modalShell('記這餐・' + dayLabel(m.date), form);
+    return modalShell('記一筆・' + dayLabel(m.date), form);
   }
 
   function renderModal() {

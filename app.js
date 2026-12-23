@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-02 v45';
+  var VERSION = '2026-12-23 v46';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -805,7 +805,7 @@
   function quickExpenseModal(m) {
     var lg = quickLedger();
     if (!lg) return quickNotReady();
-    var cats = lg.categories.expense, cid = uuid(), q = { category: cats.big[0], method: LS.get('habit.ledger.method', '刷卡') };
+    var cats = lg.categories.expense, cid = uuid(), q = { category: cats.big[0], method: LS.get('habit.ledger.method', '刷卡'), account: '' };
     var catSel = h('select', { id: 'q-cat', name: 'category', onchange: function (ev) { q.category = ev.target.value; } }, cats.big.map(function (o) { return h('option', { value: o }, o); }));
     var desc = h('input', { type: 'text', id: 'q-desc', autocomplete: 'off', 'aria-label': '項目描述' });
     var amt = h('input', { type: 'text', id: 'q-amt', inputmode: 'decimal', autocomplete: 'off', 'aria-label': '金額' });
@@ -814,15 +814,12 @@
     var methodSeg = quickSeg(['刷卡', '現金'], function () { return q.method; }, function (v) { q.method = v; });
     var form = h('form', { onsubmit: function (ev) {
       ev.preventDefault();
-      var entry = { date: m.date, type: '支出', category: q.category, sub: q.sub || '', desc: desc.value.trim(), amount: amt.value, method: q.method, note: '' };
+      var entry = { date: m.date, type: '支出', category: q.category, sub: q.sub || '', desc: desc.value.trim(), amount: amt.value, method: q.method, note: '', account: q.account || '' };
       try { expenseRow(entry); } catch (e) { toast(e.message); return; }
       save.disabled = true; save.textContent = '寫入中…';
       api('ledgerExpense', { clientId: cid, entry: entry }).then(function (res) {
-        lg.expenses = (lg.expenses || []).concat([{ row: res.result.row, date: entry.date, type: entry.type, category: entry.category, sub: entry.sub, desc: entry.desc, amount: parseAmount(entry.amount), method: entry.method, note: entry.note }]);
-        rememberExpense(entry);
         state.modal = null; renderModal();
-        tickByName(/記帳/, entry.date, '');
-        toast('已記下：' + (entry.desc || entry.category) + ' ' + parseAmount(entry.amount));
+        noteExpense(lg, entry, res.result);
       }).catch(function (e) {
         toast(e.network ? '需要網路才能記錄，內容還在，連上網再按一次' : e.message);
         save.disabled = false; save.textContent = '記下這筆';
@@ -830,7 +827,7 @@
     } },
       recent.length ? h('div', null, h('div', { class: 'muted' }, '常用（點一下帶入）'),
         h('div', { class: 'flags' }, recent.map(function (r) {
-          return h('button', { class: 'fl', type: 'button', onclick: function () { q.category = r.category; q.sub = r.sub || ''; q.method = r.method; catSel.value = r.category; desc.value = r.desc; amt.value = r.amount; methodSeg.paint(); } }, (r.desc || r.category) + ' ' + r.amount);
+          return h('button', { class: 'fl', type: 'button', onclick: function () { q.category = r.category; q.sub = r.sub || ''; q.method = r.method; q.account = r.account || ''; catSel.value = r.category; desc.value = r.desc; amt.value = r.amount; methodSeg.paint(); } }, (r.desc || r.category) + ' ' + r.amount);
         }))) : null,
       h('label', { class: 'f', for: 'q-cat' }, '大類'), catSel,
       h('label', { class: 'f', for: 'q-desc' }, '項目描述'), desc,
@@ -848,37 +845,26 @@
   function quickMealModal(m) {
     var lg = quickLedger();
     if (!lg) return quickNotReady();
-    var cid = uuid(), q = { meal: defaultMeal(new Date().getHours()) };
-    var content = h('input', { type: 'text', id: 'qm-content', autocomplete: 'off', 'aria-label': '內容' });
-    var amt = h('input', { type: 'text', id: 'qm-amt', inputmode: 'decimal', autocomplete: 'off', 'aria-label': '金額' });
+    var cid = uuid(), q = { meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false };
     var save = h('button', { class: 'btn primary grow', type: 'submit' }, '記下這餐');
-    var form = h('form', { onsubmit: function (ev) {
-      ev.preventDefault();
-      var entry = { date: m.date, meal: q.meal, content: content.value, amount: amt.value };
+    function send(skipped) {
+      var entry = mealEntry(m.date, q.meal, q, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
-      save.disabled = true; save.textContent = '寫入中…';
+      save.disabled = true; save.textContent = '儲存中…';
       api('ledgerMeal', { clientId: cid, entry: entry }).then(function () {
-        var rows = lg.meals || [], row = rows.filter(function (r) { return r.date === entry.date; })[0];
-        if (!row) { row = { date: entry.date, meals: {} }; MEAL_NAMES.forEach(function (n) { row.meals[n] = { content: '', amount: 0 }; }); rows = rows.concat([row]); }
-        var cur = row.meals[entry.meal];
-        cur.content = cur.content && entry.content.trim() ? cur.content + ' ' + entry.content.trim() : (cur.content || entry.content.trim());
-        cur.amount += parseMealAmount(entry.amount);
-        lg.meals = rows;
         state.modal = null; renderModal();
-        tickByName(/餐費/, entry.date, '');
-        toast('已記下這餐');
+        noteMeal(lg, entry);
       }).catch(function (e) {
         toast(e.network ? '需要網路才能記錄，內容還在，連上網再按一次' : e.message);
         save.disabled = false; save.textContent = '記下這餐';
       });
-    } },
+    }
+    var form = h('form', { onsubmit: function (ev) { ev.preventDefault(); send(false); } },
       quickSeg(MEAL_NAMES, function () { return q.meal; }, function (v) { q.meal = v; }),
-      h('label', { class: 'f', for: 'qm-content' }, '內容（下面的符號會加進內容，分數公式靠它計算）'), content,
-      h('div', { class: 'flags' }, LEDGER_CHIPS.map(function (c) {
-        return h('button', { class: 'fl', type: 'button', onclick: function () { content.value = content.value ? content.value.replace(/\s+$/, '') + ' ' + c[0] : c[0]; } }, c[0] + c[1]);
-      })),
-      h('label', { class: 'f', for: 'qm-amt' }, '金額（不分現金／刷卡，可留空）'), amt,
-      h('div', { class: 'row', style: 'margin-top:12px' }, save, h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
+      mealInputs('qm', q),
+      h('div', { class: 'row', style: 'margin-top:12px' }, save,
+        h('button', { class: 'btn', type: 'button', onclick: function () { send(true); } }, '沒吃'),
+        h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
     return modalShell('記這餐・' + dayLabel(m.date), form);
   }
 
@@ -1745,6 +1731,49 @@
 
   function uuid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random(); }
 
+  // 帳戶欄：收入必選；支出可留空（刷卡、身上現金都是留空，和收支表一樣）
+  function accountSelect(id, type, value, lg, onPick) {
+    var list = (type === '收入' ? [['', '請選擇'], [LEDGER_POCKET, LEDGER_POCKET]] : [['', '不填（刷卡或身上現金）']])
+      .concat((lg.categories.accounts || []).map(function (a) { return [a, a]; }));
+    return h('select', { id: id, onchange: function (ev) { onPick(ev.target.value); } }, list.map(function (o) { return h('option', { value: o[0], selected: o[0] === (value || '') }, o[1]); }));
+  }
+
+  // 餐費只打一格「69超商 50綠茶」，金額跟著算；自己改過金額就不再覆蓋。draft: {content, mamount, manual}
+  function mealInputs(prefix, d) {
+    var amt = h('input', { type: 'text', id: prefix + '-amt', inputmode: 'decimal', autocomplete: 'off', value: d.mamount, oninput: function (ev) { d.mamount = ev.target.value; d.manual = ev.target.value.trim() !== ''; } });
+    function sync() { if (!d.manual) { var n = mealTotal(d.content); d.mamount = n ? String(n) : ''; amt.value = d.mamount; } }
+    var text = h('input', { type: 'text', id: prefix + '-content', autocomplete: 'off', placeholder: '69超商 50綠茶', value: d.content, oninput: function (ev) { d.content = ev.target.value; sync(); } });
+    return [h('label', { class: 'f', for: prefix + '-content' }, '吃了什麼（價錢寫在前面，金額自動加總）'), text,
+      h('div', { class: 'flags' }, LEDGER_CHIPS.map(function (c) {
+        return h('button', { class: 'fl', type: 'button', onclick: function () { d.content = d.content ? d.content.replace(/\s+$/, '') + ' ' + c[0] : c[0]; text.value = d.content; sync(); } }, c[0] + c[1]);
+      })),
+      h('label', { class: 'f', for: prefix + '-amt' }, '金額（可自己改）'), amt];
+  }
+
+  // 「沒吃」和你在收支表的寫法一樣：內容 0、金額 0
+  function mealEntry(date, meal, d, skipped) { return { date: date, meal: meal, content: skipped ? '0' : d.content, amount: skipped ? '0' : d.mamount }; }
+
+  function noteMeal(lg, entry) {
+    var rows = lg.meals || [], row = rows.filter(function (r) { return r.date === entry.date; })[0];
+    if (!row) { row = { date: entry.date, meals: {} }; MEAL_NAMES.forEach(function (n) { row.meals[n] = { content: '', amount: 0 }; }); rows = rows.concat([row]); }
+    var cur = row.meals[entry.meal], text = entry.content.trim();
+    cur.content = joinMeal(cur.content, text);
+    cur.amount += parseMealAmount(entry.amount);
+    cur.done = false;
+    lg.meals = rows;
+    tickByName(/餐費/, entry.date, '');
+    toast(text === '0' ? entry.meal + '：沒吃' : '已記下這餐');
+  }
+
+  function noteExpense(lg, entry, res) {
+    lg.expenses = (lg.expenses || []).concat([{ row: res.row, id: res.id, done: false, date: entry.date, type: entry.type, category: entry.category, sub: entry.sub, desc: entry.desc, amount: parseAmount(entry.amount), method: entry.method, note: entry.note, account: entry.account }]);
+    rememberExpense(entry);
+    tickByName(/記帳/, entry.date, '');
+    toast('已記下：' + (entry.desc || entry.category) + ' ' + parseAmount(entry.amount));
+  }
+
+  function savedChip(done) { return h('span', { class: 'chip' + (done ? ' on' : '') }, done ? '已寫入收支表' : '待寫入'); }
+
   function ledgerKindOf(t) {
     if (!t.active) return '';
     if (/記餐費|餐費/.test(t.name)) return 'meal';
@@ -1757,8 +1786,8 @@
     if (!state.ledger) {
       state.ledger = {
         pane: 'expense', date: today(), busy: false, preview: null, cid: {},
-        draft: { type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), note: '',
-          meal: defaultMeal(new Date().getHours()), content: '', mamount: '', diary: '' }
+        draft: { type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), note: '', account: '',
+          meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false, diary: '' }
       };
     }
     return state.ledger;
@@ -1806,9 +1835,9 @@
 
   function rememberExpense(e) {
     var list = LS.get('habit.ledger.recent', []).filter(function (r) { return !(r.desc === e.desc && r.category === e.category); });
-    list.unshift({ type: e.type, category: e.category, sub: e.sub, desc: e.desc, amount: e.amount, method: e.method });
+    list.unshift({ type: e.type, category: e.category, sub: e.sub, desc: e.desc, amount: e.amount, method: e.method, account: e.account || '' });
     LS.set('habit.ledger.recent', list.slice(0, 12));
-    LS.set('habit.ledger.method', e.method);
+    if (e.type === '支出') LS.set('habit.ledger.method', e.method);
   }
 
   function expenseForm(L0, lg) {
@@ -1818,25 +1847,23 @@
     function bind(key) { return function (ev) { d[key] = ev.target.value; }; }
     function seg(key, values) {
       return h('div', { class: 'seg' }, values.map(function (v) {
-        return h('button', { class: 'btn' + (d[key] === v ? ' on' : ''), type: 'button', 'aria-pressed': String(d[key] === v), onclick: function () { d[key] = v; if (key === 'type') d.category = ''; render(); } }, v);
+        return h('button', { class: 'btn' + (d[key] === v ? ' on' : ''), type: 'button', 'aria-pressed': String(d[key] === v), onclick: function () { d[key] = v; if (key === 'type') { d.category = ''; d.account = ''; } render(); } }, v);
       }));
     }
     var recent = LS.get('habit.ledger.recent', []).filter(function (r) { return r.type === d.type; }).slice(0, 6);
     var form = h('form', { class: 'card', onsubmit: function (ev) {
       ev.preventDefault();
-      var entry = { date: L0.date, type: d.type, category: d.category, sub: d.sub.trim(), desc: d.desc.trim(), amount: d.amount, method: d.method, note: d.note.trim() };
+      var entry = { date: L0.date, type: d.type, category: d.category, sub: d.sub.trim(), desc: d.desc.trim(), amount: d.amount, method: d.type === '收入' ? '現金' : d.method, note: d.note.trim(), account: d.account || '' };
       try { expenseRow(entry); } catch (e) { toast(e.message); return; }
+      if (accountProblem(entry)) { toast(accountProblem(entry)); return; }
       ledgerSend('expense', 'ledgerExpense', { entry: entry }, function (r) {
-        lg.expenses = (lg.expenses || []).concat([{ row: r.row, date: entry.date, type: entry.type, category: entry.category, sub: entry.sub, desc: entry.desc, amount: parseAmount(entry.amount), method: entry.method, note: entry.note }]);
-        rememberExpense(entry);
-        d.desc = ''; d.amount = ''; d.note = ''; d.sub = '';
-        tickByName(/記帳/, entry.date, '');
-        toast('已記下：' + (entry.desc || entry.category) + ' ' + parseAmount(entry.amount));
+        noteExpense(lg, entry, r);
+        d.desc = ''; d.amount = ''; d.note = ''; d.sub = ''; d.account = '';
       });
     } },
       recent.length ? h('div', null, h('div', { class: 'muted' }, '常用（點一下帶入）'),
         h('div', { class: 'flags' }, recent.map(function (r) {
-          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(d, { type: r.type, category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method }); render(); } }, (r.desc || r.category) + ' ' + r.amount);
+          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(d, { type: r.type, category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, account: r.account || '' }); render(); } }, (r.desc || r.category) + ' ' + r.amount);
         }))) : null,
       seg('type', ['支出', '收入']),
       h('label', { class: 'f', for: 'x-cat' }, '大類'),
@@ -1848,7 +1875,9 @@
       h('input', { type: 'text', id: 'x-desc', autocomplete: 'off', value: d.desc, oninput: bind('desc') }),
       h('label', { class: 'f', for: 'x-amt' }, '金額'),
       h('input', { type: 'text', id: 'x-amt', inputmode: 'decimal', autocomplete: 'off', value: d.amount, oninput: bind('amount') }),
-      seg('method', ['刷卡', '現金']),
+      d.type === '收入' ? null : seg('method', ['刷卡', '現金']),
+      h('label', { class: 'f', for: 'x-acc' }, d.type === '收入' ? '存到哪個帳戶' : '帳戶（從銀行帳戶直接付款才選）'),
+      accountSelect('x-acc', d.type, d.account, lg, function (v) { d.account = v; }),
       h('label', { class: 'f', for: 'x-note' }, '備註'),
       h('input', { type: 'text', id: 'x-note', autocomplete: 'off', value: d.note, oninput: bind('note') }),
       h('div', { class: 'row', style: 'margin-top:12px' },
@@ -1861,33 +1890,22 @@
 
   function mealForm(L0, lg) {
     var d = L0.draft;
-    var form = h('form', { class: 'card', onsubmit: function (ev) {
-      ev.preventDefault();
-      var entry = { date: L0.date, meal: d.meal, content: d.content, amount: d.mamount };
+    function send(skipped) {
+      var entry = mealEntry(L0.date, d.meal, d, skipped);
       try { mergeMeal(null, entry); } catch (e) { toast(e.message); return; }
       ledgerSend('meal', 'ledgerMeal', { entry: entry }, function () {
-        var rows = lg.meals || [], row = rows.filter(function (r) { return r.date === entry.date; })[0];
-        if (!row) { row = { date: entry.date, meals: {} }; MEAL_NAMES.forEach(function (m) { row.meals[m] = { content: '', amount: 0 }; }); rows = rows.concat([row]); }
-        var cur = row.meals[entry.meal];
-        cur.content = cur.content && entry.content.trim() ? cur.content + ' ' + entry.content.trim() : (cur.content || entry.content.trim());
-        cur.amount += parseMealAmount(entry.amount);
-        lg.meals = rows;
-        d.content = ''; d.mamount = '';
-        tickByName(/餐費/, entry.date, '');
-        toast('已記下這餐');
+        if (!skipped) { d.content = ''; d.mamount = ''; d.manual = false; }
+        noteMeal(lg, entry);
       });
-    } },
+    }
+    var form = h('form', { class: 'card', onsubmit: function (ev) { ev.preventDefault(); send(false); } },
       h('div', { class: 'seg' }, MEAL_NAMES.map(function (m) {
         return h('button', { class: 'btn' + (d.meal === m ? ' on' : ''), type: 'button', 'aria-pressed': String(d.meal === m), onclick: function () { d.meal = m; render(); } }, m);
       })),
-      h('label', { class: 'f', for: 'm-content' }, '內容（下面的符號會加進內容，分數公式靠它計算）'),
-      h('input', { type: 'text', id: 'm-content', autocomplete: 'off', value: d.content, oninput: function (ev) { d.content = ev.target.value; } }),
-      h('div', { class: 'flags' }, LEDGER_CHIPS.map(function (c) {
-        return h('button', { class: 'fl', type: 'button', onclick: function () { d.content = d.content ? d.content.replace(/\s+$/, '') + ' ' + c[0] : c[0]; render(); } }, c[0] + c[1]);
-      })),
-      h('label', { class: 'f', for: 'm-amt' }, '金額（不分現金／刷卡，可留空）'),
-      h('input', { type: 'text', id: 'm-amt', inputmode: 'decimal', autocomplete: 'off', value: d.mamount, oninput: function (ev) { d.mamount = ev.target.value; } }),
-      h('button', { class: 'btn primary', type: 'submit', style: 'margin-top:12px;width:100%', disabled: L0.busy }, L0.busy ? '寫入中…' : '記下這餐'));
+      mealInputs('m', d),
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        h('button', { class: 'btn primary grow', type: 'submit', disabled: L0.busy }, L0.busy ? '儲存中…' : '記下這餐'),
+        h('button', { class: 'btn', type: 'button', disabled: L0.busy, onclick: function () { send(true); } }, '沒吃')));
     return form;
   }
 
@@ -1981,24 +1999,36 @@
     return h('div', null, nodes);
   }
 
+  function deleteExpense(lg, e) {
+    if (!confirm('刪除「' + (e.desc || e.category) + ' ' + e.amount + '」？')) return;
+    api('ledgerDelete', { id: e.id }).then(function () {
+      lg.expenses = lg.expenses.filter(function (x) { return x !== e; });
+      toast('已刪除'); render();
+    }).catch(function (err) { toast(err.network ? '需要網路才能刪除' : err.message); if (!err.network) loadLedger(); });
+  }
+
   function ledgerDayList(L0, lg) {
     var date = L0.date, ex = (lg.expenses || []).filter(function (e) { return e.date === date; });
     var meal = (lg.meals || []).filter(function (r) { return r.date === date; })[0];
     var nodes = [h('h2', null, dateTitle(date) + ' 已記')];
     var spent = 0;
     ex.forEach(function (e) { if (e.type === '支出') spent += e.amount; });
-    if (!ex.length && !meal) nodes.push(h('p', { class: 'muted' }, '這天還沒有記錄。已經貼回 Excel 並清空的，不會再出現在這裡。'));
+    if (!ex.length && !meal) nodes.push(h('p', { class: 'muted' }, '這天還沒有用手機記錄。（直接打在 Excel 的不會出現在這裡）'));
     if (ex.length) {
       nodes.push(h('div', { class: 'card' },
         ex.map(function (e) {
-          return h('div', { class: 'row', style: 'margin:6px 0' }, h('div', { class: 'grow' }, (e.type === '收入' ? '＋ ' : '') + (e.desc || e.category), h('div', { class: 'muted' }, e.category + (e.sub ? '・' + e.sub : '') + '・' + e.method)), h('b', null, String(e.amount)));
+          return h('div', { class: 'row', style: 'margin:6px 0' }, h('div', { class: 'grow' }, (e.type === '收入' ? '＋ ' : '') + (e.desc || e.category), h('div', { class: 'muted' }, e.category + (e.sub ? '・' + e.sub : '') + '・' + (e.account || e.method) + ' ', savedChip(e.done))), h('b', null, String(e.amount)),
+            !e.done && e.id ? h('button', { class: 'btn small', type: 'button', 'aria-label': '刪除 ' + (e.desc || e.category), onclick: function () { deleteExpense(lg, e); } }, '刪除') : null);
         }),
         h('div', { class: 'muted' }, '支出合計 ' + spent)));
+    }
+    if (ex.some(function (e) { return !e.done; }) || (meal && MEAL_NAMES.some(function (m) { var x = meal.meals[m]; return (x.content || x.amount) && !x.done; }))) {
+      nodes.push(h('p', { class: 'muted' }, '「待寫入」會在電腦開著、收支表沒開啟時自動寫入，約 10 分鐘一次。'));
     }
     if (meal) {
       nodes.push(h('div', { class: 'card' }, MEAL_NAMES.filter(function (m) { return meal.meals[m].content || meal.meals[m].amount; }).map(function (m) {
         var x = meal.meals[m];
-        return h('div', { class: 'row', style: 'margin:6px 0' }, h('b', null, m), h('div', { class: 'grow' }, x.content || '—'), x.amount ? h('span', null, String(x.amount)) : null);
+        return h('div', { class: 'row', style: 'margin:6px 0' }, h('b', null, m), h('div', { class: 'grow' }, x.content === '0' ? '沒吃' : x.content || '—', ' ', savedChip(x.done)), x.amount ? h('span', null, String(x.amount)) : null);
       })));
     }
     return nodes;

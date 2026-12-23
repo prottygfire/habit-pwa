@@ -1358,7 +1358,7 @@ function parseAmount(raw) {
   return n;
 }
 
-// -> [日期, 年月, 收支類型, 大類, 子類, 項目描述, 現金金額, 刷卡金額, 總金額, 備註]
+// -> [日期, 年月, 收支類型, 大類, 子類, 項目描述, 現金金額, 刷卡金額, 總金額, 備註, 帳戶]
 function expenseRow(input) {
   toDate_(input.date);
   if (input.type !== '支出' && input.type !== '收入') throw new Error('收支類型不正確');
@@ -1368,7 +1368,42 @@ function expenseRow(input) {
   var cash = input.method === '現金';
   return [input.date, input.date.slice(0, 7), input.type,
     safeSheetText(input.category), safeSheetText(input.sub || ''), safeSheetText(input.desc || ''),
-    cash ? amt : 0, cash ? '' : amt, amt, safeSheetText(input.note || '')];
+    cash ? amt : 0, cash ? '' : amt, amt, safeSheetText(input.note || ''), input.account === LEDGER_POCKET ? '' : safeSheetText(input.account || '')];
+}
+
+// ---- 直接寫入收支表：電腦每 10 分鐘來拿「還沒寫」的，寫好後回報 ----
+var LEDGER_DONE = '已寫入';
+var LEDGER_POCKET = '身上現金';   // 收支表的帳戶欄留空 = 身上的現金
+
+// Income needs an account (the workbook's bank balances rely on it). '' = fine, otherwise the message to show.
+function accountProblem(input) {
+  return input.type === '收入' && !String(input.account || '').trim() ? '收入要選存到哪個帳戶（收現金就選「' + LEDGER_POCKET + '」）' : '';
+}
+
+// Text typed as "69超商 50綠茶" -> 119. Same rule as the workbook check (card_statement/ledger_check.py priced()):
+// a price is two or more digits with a letter right after it.
+function mealTotal(text) {
+  var m = fullwidthDigitsOnly_(text).match(/\d{2,}(?=\p{L})/gu) || [];
+  return m.reduce(function (s, x) { return s + Number(x); }, 0);
+}
+function fullwidthDigitsOnly_(raw) {
+  return String(raw || '').replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
+}
+
+// Two entries of the same meal on one line; '0' means 沒吃 and gives way to real content.
+function joinMeal(a, b) {
+  a = String(a).trim(); b = String(b).trim();
+  if (!a || (a === '0' && b)) return b;
+  return !b || b === '0' ? a : a + ' ' + b;
+}
+
+// Undo safeSheetText for the computer (it writes plain text cells, no formula risk).
+function plainText_(v) { return String(v === null || v === undefined ? '' : v).replace(/^'(?=[=+\-@])/, ''); }
+
+// Budget: does this inbox row still have to be added to the mirror's numbers? A written row counts until the mirror has read
+// the workbook as it was saved after the write. o = {狀態, 存檔時間}, sourceModified = 'yyyy-MM-dd HH:mm'.
+function notInMirrorYet(o, sourceModified) {
+  return o['狀態'] !== LEDGER_DONE || String(o['存檔時間'] || '') > String(sourceModified || '');
 }
 
 // ---- 餐費 (mirrors sheet 3_每日餐費 columns A..O: 日期 年月 星期, then 內容/分數/金額 x 4 meals) ----
@@ -1500,7 +1535,7 @@ var BUDGET_MIN_MONTHS = 9;
 var BUDGET_MEAL_CAT = '餐費';
 var BUDGET_EXCLUDED = ['房租', '保險', '醫療', '債', '旅遊', '禮金', '報稅', '器材', '其他支出', '其他未列支出', '按摩', '文書'];
 var BUDGET_MEAL_COLS = ['早餐金額', '午餐金額', '晚餐金額', '消夜金額'];
-var MIRROR_MEAL_HEADER = ['日期', '總額'];
+var MIRROR_MEAL_HEADER = ['年月', '總額'];  // not 日期: that cell (A4) was once overwritten and the budget stopped for six weeks
 
 function isNum_(v) { return typeof v === 'number' && isFinite(v); }
 
@@ -1560,6 +1595,27 @@ function buildPlan(hist, months, settings) {
   return out;
 }
 
+// The workbook tab 「11_預算」 (via the ledger mirror) is the budget source for its 年度. Returns [{cat, budget, monitor}] for the month of
+// ym, or null when the tab is missing, unreadable or for another year (the caller then uses the old 預算設定 sheet).
+function parseBudgetTab(values, ym) {
+  if (!values) return null;
+  var y = values.filter(function (r) { return String(r[0]).trim() === '年度'; })[0];
+  if (!y || Number(y[1]) !== Number(ym.slice(0, 4))) return null;
+  var month = Number(ym.slice(5, 7)) + '月', h = findHeaderRow(values, ['大類', 'App提醒', month]);
+  if (h < 0) return null;
+  var head = values[h].map(function (c) { return String(c).trim(); });
+  var iCat = head.indexOf('大類'), iMon = head.indexOf('App提醒'), iAmt = head.indexOf(month);
+  var out = values.slice(h + 1).map(function (r) {
+    return { cat: String(r[iCat]).trim(), budget: isNum_(r[iAmt]) ? r[iAmt] : null, monitor: String(r[iMon]).trim() };
+  }).filter(function (s) { return s.cat !== '' && (s.monitor === '是' || s.monitor === '否'); });
+  return out.length ? out : null;
+}
+
+// That tab has one food budget, so the meal log (餐費) counts together with 伙食費.
+function mealsIntoFood(rows) {
+  return rows.map(function (r) { return r.cat === BUDGET_MEAL_CAT ? { ym: r.ym, cat: '伙食費', amount: r.amount } : r; });
+}
+
 function mergeSpent(mirror, inbox) {
   var out = {};
   [mirror, inbox].forEach(function (src) { Object.keys(src).forEach(function (c) { out[c] = (out[c] || 0) + src[c]; }); });
@@ -1613,6 +1669,19 @@ function mealAmount(o) {
 
 // The mirror's 3_每日餐費 has a two-row header whose four meal columns are all just 金額; 總額 is their sum.
 function mirrorMealAmount(o) { return isNum_(o['總額']) ? o['總額'] : 0; }
+
+// That sheet -> objects. Column A is always the date, whatever its header cell says.
+function mealObjects(values) {
+  var h = findHeaderRow(values, MIRROR_MEAL_HEADER);
+  if (h < 0) throw new Error('3_每日餐費 找不到表頭：' + MIRROR_MEAL_HEADER.join('、'));
+  return tableToObjects([['日期'].concat(values[h].slice(1))].concat(values.slice(h + 1)), MIRROR_MEAL_HEADER);
+}
+
+// Notice for the n-th failed nightly budget check in a row: on the 2nd (one failure can be a passing glitch), then once a week; '' = stay quiet.
+function budgetFailText(n, reason) {
+  if (n < 2 || (n - 2) % 7 !== 0) return '';
+  return '預算檢查連續 ' + n + ' 次讀取失敗，這段期間不會有超支提醒。\n原因：' + reason;
+}
 
 // Pure helpers for the 夢想 page and the passive-income achievements. The data lives in the 「50夢想」 Google sheet
 // (tab 夢想清單: 編號, 主軸, 夢想, 狀態, 目標年份, 達成年份, 對應系統, 下一步, 自動進度); nothing here touches Sheets.
@@ -2665,7 +2734,7 @@ function squatWeekSum(logs, date) { return moveWeekSum(logs, date, SQUAT_NAME); 
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。
 
-var API_LEVEL = 2;
+var API_LEVEL = 3;
 
 function apiMismatch(backendLevel) { return !(backendLevel >= API_LEVEL); }
 

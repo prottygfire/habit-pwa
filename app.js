@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-23 v47';
+  var VERSION = '2026-12-23 v48';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -811,7 +811,7 @@
   function quickExpenseModal(m) {
     var lg = quickLedger();
     if (!lg) return quickNotReady();
-    var q = m.exp || (m.exp = { cid: uuid(), type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), account: '' });
+    var q = m.exp || (m.exp = { cid: uuid(), type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), card: '', account: '' });
     var income = q.type === '收入', cats = lg.categories[income ? 'income' : 'expense'];
     if (cats.big.indexOf(q.category) < 0) q.category = cats.big[0];
     function text(key, attrs) { return h('input', Object.assign({ type: 'text', autocomplete: 'off', value: q[key], oninput: function (ev) { q[key] = ev.target.value; } }, attrs)); }
@@ -819,7 +819,7 @@
     var recent = LS.get('habit.ledger.recent', []).filter(function (r) { return r.type === q.type; }).slice(0, 6);
     var form = h('form', { onsubmit: function (ev) {
       ev.preventDefault();
-      var entry = { date: m.date, type: q.type, category: q.category, sub: q.sub, desc: q.desc.trim(), amount: q.amount, method: income ? '現金' : q.method, note: '', account: q.account };
+      var entry = { date: m.date, type: q.type, category: q.category, sub: q.sub, desc: q.desc.trim(), amount: q.amount, method: income ? '現金' : q.method, card: usedCard(q), note: cardNote(q, ''), account: q.account };
       try { expenseRow(entry); } catch (e) { toast(e.message); return; }
       if (accountProblem(entry)) { toast(accountProblem(entry)); return; }
       save.disabled = true; save.textContent = '寫入中…';
@@ -835,14 +835,15 @@
       quickSeg(['支出', '收入'], function () { return q.type; }, function (v) { if (v === q.type) return; q.type = v; q.category = ''; q.sub = ''; q.account = ''; redrawModal(); }),
       recent.length ? h('div', null, h('div', { class: 'muted' }, '常用（點一下帶入）'),
         h('div', { class: 'flags' }, recent.map(function (r) {
-          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(q, { category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, account: r.account || '' }); redrawModal(); } }, (r.desc || r.category) + ' ' + r.amount);
+          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(q, { category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, card: r.card || '', account: r.account || '' }); redrawModal(); } }, (r.desc || r.category) + ' ' + r.amount);
         }))) : null,
       h('label', { class: 'f', for: 'q-cat' }, '大類'),
       h('select', { id: 'q-cat', name: 'category', onchange: function (ev) { q.category = ev.target.value; q.sub = ''; } }, cats.big.map(function (o) { return h('option', { value: o, selected: o === q.category }, o); })),
       h('label', { class: 'f', for: 'q-desc' }, '項目描述'), text('desc', { id: 'q-desc' }),
       h('label', { class: 'f', for: 'q-amt' }, '金額'), text('amount', { id: 'q-amt', inputmode: 'decimal' }),
       income ? [h('label', { class: 'f', for: 'q-acc' }, '存到哪個帳戶'), accountSelect('q-acc', q.type, q.account, lg, function (v) { q.account = v; })]
-        : quickSeg(['刷卡', '現金'], function () { return q.method; }, function (v) { q.method = v; }),
+        : quickSeg(['刷卡', '現金'], function () { return q.method; }, function (v) { if (v === q.method) return; q.method = v; redrawModal(); }),
+      !income && q.method === '刷卡' ? cardPick(q) : null,
       h('div', { class: 'row', style: 'margin-top:12px' }, save,
         income ? null : h('button', { class: 'btn', type: 'button', onclick: function () {
           api('ledgerNoSpend', { clientId: q.cid, date: m.date }).then(function () { state.modal = null; renderModal(); tickByName(/記帳/, m.date, '今天沒花錢'); toast('好的，記為「沒花錢」'); })
@@ -1742,6 +1743,22 @@
 
   function uuid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random(); }
 
+  // 刷卡選哪家銀行的卡，寫進備註，和收支表原本的寫法一樣：「玉山卡」，有補充就「玉山卡；補充」。可以不選，再點一次取消。
+  var LEDGER_CARDS = ['玉山卡', '永豐卡', '台新卡', '華南卡', '第一卡', '富邦卡'];
+  function cardPick(q) {
+    var box = h('div', { class: 'flags' });
+    function paint() {
+      box.textContent = '';
+      LEDGER_CARDS.forEach(function (c) {
+        box.appendChild(h('button', { class: 'fl' + (q.card === c ? ' on' : ''), type: 'button', 'aria-pressed': String(q.card === c), onclick: function () { q.card = q.card === c ? '' : c; paint(); } }, c));
+      });
+    }
+    paint();
+    return h('div', { class: 'cardpick' }, h('div', { class: 'muted' }, '哪家銀行的卡（寫進備註，可不選）'), box);
+  }
+  function usedCard(q) { return q.type === '支出' && q.method === '刷卡' ? q.card || '' : ''; }
+  function cardNote(q, note) { return [usedCard(q), note].filter(Boolean).join('；'); }
+
   // 帳戶欄：收入必選；支出可留空（刷卡、身上現金都是留空，和收支表一樣）
   function accountSelect(id, type, value, lg, onPick) {
     var list = (type === '收入' ? [['', '請選擇'], [LEDGER_POCKET, LEDGER_POCKET]] : [['', '不填（刷卡或身上現金）']])
@@ -1797,7 +1814,7 @@
     if (!state.ledger) {
       state.ledger = {
         pane: 'expense', date: today(), busy: false, preview: null, cid: {},
-        draft: { type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), note: '', account: '',
+        draft: { type: '支出', category: '', sub: '', desc: '', amount: '', method: LS.get('habit.ledger.method', '刷卡'), card: '', note: '', account: '',
           meal: defaultMeal(new Date().getHours()), content: '', mamount: '', manual: false, diary: '' }
       };
     }
@@ -1846,7 +1863,7 @@
 
   function rememberExpense(e) {
     var list = LS.get('habit.ledger.recent', []).filter(function (r) { return !(r.desc === e.desc && r.category === e.category); });
-    list.unshift({ type: e.type, category: e.category, sub: e.sub, desc: e.desc, amount: e.amount, method: e.method, account: e.account || '' });
+    list.unshift({ type: e.type, category: e.category, sub: e.sub, desc: e.desc, amount: e.amount, method: e.method, card: e.card || '', account: e.account || '' });
     LS.set('habit.ledger.recent', list.slice(0, 12));
     if (e.type === '支出') LS.set('habit.ledger.method', e.method);
   }
@@ -1864,17 +1881,17 @@
     var recent = LS.get('habit.ledger.recent', []).filter(function (r) { return r.type === d.type; }).slice(0, 6);
     var form = h('form', { class: 'card', onsubmit: function (ev) {
       ev.preventDefault();
-      var entry = { date: L0.date, type: d.type, category: d.category, sub: d.sub.trim(), desc: d.desc.trim(), amount: d.amount, method: d.type === '收入' ? '現金' : d.method, note: d.note.trim(), account: d.account || '' };
+      var entry = { date: L0.date, type: d.type, category: d.category, sub: d.sub.trim(), desc: d.desc.trim(), amount: d.amount, method: d.type === '收入' ? '現金' : d.method, card: usedCard(d), note: cardNote(d, d.note.trim()), account: d.account || '' };
       try { expenseRow(entry); } catch (e) { toast(e.message); return; }
       if (accountProblem(entry)) { toast(accountProblem(entry)); return; }
       ledgerSend('expense', 'ledgerExpense', { entry: entry }, function (r) {
         noteExpense(lg, entry, r);
-        d.desc = ''; d.amount = ''; d.note = ''; d.sub = ''; d.account = '';
+        d.desc = ''; d.amount = ''; d.note = ''; d.sub = ''; d.account = ''; d.card = '';
       });
     } },
       recent.length ? h('div', null, h('div', { class: 'muted' }, '常用（點一下帶入）'),
         h('div', { class: 'flags' }, recent.map(function (r) {
-          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(d, { type: r.type, category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, account: r.account || '' }); render(); } }, (r.desc || r.category) + ' ' + r.amount);
+          return h('button', { class: 'fl', type: 'button', onclick: function () { Object.assign(d, { type: r.type, category: r.category, sub: r.sub || '', desc: r.desc, amount: r.amount, method: r.method, card: r.card || '', account: r.account || '' }); render(); } }, (r.desc || r.category) + ' ' + r.amount);
         }))) : null,
       seg('type', ['支出', '收入']),
       h('label', { class: 'f', for: 'x-cat' }, '大類'),
@@ -1887,6 +1904,7 @@
       h('label', { class: 'f', for: 'x-amt' }, '金額'),
       h('input', { type: 'text', id: 'x-amt', inputmode: 'decimal', autocomplete: 'off', value: d.amount, oninput: bind('amount') }),
       d.type === '收入' ? null : seg('method', ['刷卡', '現金']),
+      d.type === '支出' && d.method === '刷卡' ? cardPick(d) : null,
       h('label', { class: 'f', for: 'x-acc' }, d.type === '收入' ? '存到哪個帳戶' : '帳戶（從銀行帳戶直接付款才選）'),
       accountSelect('x-acc', d.type, d.account, lg, function (v) { d.account = v; }),
       h('label', { class: 'f', for: 'x-note' }, '備註'),
@@ -2028,7 +2046,7 @@
     if (ex.length) {
       nodes.push(h('div', { class: 'card' },
         ex.map(function (e) {
-          return h('div', { class: 'row', style: 'margin:6px 0' }, h('div', { class: 'grow' }, (e.type === '收入' ? '＋ ' : '') + (e.desc || e.category), h('div', { class: 'muted' }, e.category + (e.sub ? '・' + e.sub : '') + '・' + (e.account || e.method) + ' ', savedChip(e.done))), h('b', null, String(e.amount)),
+          return h('div', { class: 'row', style: 'margin:6px 0' }, h('div', { class: 'grow' }, (e.type === '收入' ? '＋ ' : '') + (e.desc || e.category), h('div', { class: 'muted' }, e.category + (e.sub ? '・' + e.sub : '') + '・' + (e.account || e.method) + (e.note ? '・' + e.note : '') + ' ', savedChip(e.done))), h('b', null, String(e.amount)),
             !e.done && e.id ? h('button', { class: 'btn small', type: 'button', 'aria-label': '刪除 ' + (e.desc || e.category), onclick: function () { deleteExpense(lg, e); } }, '刪除') : null);
         }),
         h('div', { class: 'muted' }, '支出合計 ' + spent)));

@@ -1,11 +1,21 @@
-﻿// App-shell cache so the PWA opens offline. API calls (other origin) are never cached.
-// GitHub Pages sends Cache-Control: max-age=600, so every fetch here revalidates ('no-cache') to pick up new versions at once.
-var CACHE = 'habit-shell-v30';
+// App-shell cache so the PWA opens at once, online or not. API calls (other origin) are never cached.
+// The shell is answered from the cache without waiting for the network. A new version arrives as a whole: build.py writes a
+// hash of the shell files into CACHE, so any change makes a new sw.js, the browser installs it in the background, and
+// app.js switches over (see "new version" there). Never edit CACHE by hand.
+var CACHE = 'habit-shell-f2e258695028';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'map.js', 'map/maps.json', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
+function shellUrl(u) { return new URL(u, self.registration.scope).href; }
+
+// All or nothing: one failed file keeps the old version working. The ?v= makes sure no server cache on the way hands out an old file.
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
-    return Promise.all(SHELL.map(function (u) { return fetch(new Request(u, { cache: 'reload' })).then(function (r) { return c.put(u, r); }); }));
+    return Promise.all(SHELL.map(function (u) {
+      return fetch(new Request(shellUrl(u) + '?v=' + CACHE, { cache: 'reload' })).then(function (r) {
+        if (!r.ok) throw new Error(u + ' HTTP ' + r.status);
+        return c.put(shellUrl(u), r);
+      });
+    }));
   }).then(function () { return self.skipWaiting(); }));
 });
 
@@ -15,13 +25,22 @@ self.addEventListener('activate', function (e) {
   }).then(function () { return self.clients.claim(); }));
 });
 
-// Network first for same-origin files so updates show up; fall back to the cache when offline.
+function fromNetwork(req) {
+  return fetch(new Request(req, { cache: 'no-cache' }));
+}
+
 self.addEventListener('fetch', function (e) {
-  var req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  e.respondWith(fetch(new Request(req, { cache: 'no-cache' })).then(function (res) {
+  var req = e.request, url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  var plain = url.origin + url.pathname;   // ?tab=today, ?diary=... open the same page
+  if (SHELL.map(shellUrl).indexOf(plain) >= 0) {
+    e.respondWith(caches.open(CACHE).then(function (c) { return c.match(plain); }).then(function (hit) { return hit || fromNetwork(req); }));
+    return;
+  }
+  // The rest (the big map pictures): network first, the copy only when offline.
+  e.respondWith(fromNetwork(req).then(function (res) {
     var copy = res.clone();
-    caches.open(CACHE).then(function (c) { c.put(req, copy); });
+    if (res.ok) caches.open(CACHE).then(function (c) { c.put(req, copy); });
     return res;
-  }).catch(function () { return caches.match(req).then(function (hit) { return hit || caches.match('index.html'); }); }));
+  }).catch(function () { return caches.match(req).then(function (hit) { return hit || (req.mode === 'navigate' ? caches.match(shellUrl('index.html')) : Response.error()); }); }));
 });

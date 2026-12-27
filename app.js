@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-23 v50';
+  var VERSION = '2026-12-28 v51';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -3235,14 +3235,32 @@
   }, 60000);
   var hiddenAt = 0;
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (document.hidden) { hiddenAt = Date.now(); if (newVersion) switchVersion(); return; }
+    if (swReg && Date.now() - hiddenAt > 10 * 60 * 1000) swReg.update().catch(function () { /* offline: next time */ });
     kickFlush();   // a request that was running when the page went to sleep is usually dead: send the queue again at once
     if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) setTimeout(showLaunchReminder, 300);   // came back after a while: same as opening the app
     if (state.openedOn !== today()) { state.openedOn = today(); state.date = today(); state.trainDate = today(); }
     state.date = state.date > today() ? today() : state.date;
     if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(); else render();
   });
-  if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () { /* offline shell is optional */ });
+  // ---- new version ----
+  // The page opens from the phone's own copy (sw.js), so a new version is fetched behind it. When it is ready: switch over at once if
+  // nothing was touched yet, otherwise offer it and switch when the app goes to the background. Nothing typed or queued is lost.
+  var swReg = null, newVersion = false, touched = false;
+  document.addEventListener('pointerdown', function () { touched = true; }, true);
+  document.addEventListener('keydown', function () { touched = true; }, true);
+  function switchVersion() {
+    if (newVersion && !state.modal && !state.challenge && !flushing && !document.querySelector('input:focus,textarea:focus')) location.reload();
+  }
+  if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
+    var hadWorker = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadWorker) { hadWorker = true; return; }   // the very first install is not an update
+      newVersion = true;
+      if (!touched) switchVersion(); else toast('有新版本', { label: '更新', fn: switchVersion });
+    });
+    navigator.serviceWorker.register('sw.js').then(function (r) { swReg = r; }).catch(function () { /* offline shell is optional */ });
+  }
 
   // ---- 開機訓練提醒: about 2.5 seconds, tap to close; not shown when today's training is all done ----
   function showLaunchReminder() {

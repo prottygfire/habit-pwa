@@ -285,6 +285,17 @@ function overallStreak(tasks, date, idx, leave) {
   return n;
 }
 
+// What the phone's home-screen widget shows: numbers only, no task names. week = Monday..Sunday, each
+// ok (same bar as the streak) | leave | none (nothing required) | miss | open (today, not there yet) | future.
+function widgetSummary(tasks, date, idx, leave) {
+  var monday = addDays(date, -(weekdayOf(date) - 1)), week = [], today = dayStats(tasks, date, idx, leave);
+  for (var i = 0; i < 7; i++) {
+    var d = addDays(monday, i), s = dayStats(tasks, d, idx, leave);
+    week.push(d > date ? 'future' : s.leave ? 'leave' : s.rate === null ? 'none' : s.rate >= OVERALL_THRESHOLD ? 'ok' : d === date ? 'open' : 'miss');
+  }
+  return { date: date, due: today.due, done: today.done, streak: overallStreak(tasks, date, idx, leave), leave: today.leave, week: week };
+}
+
 // 補登卡: the 必做 tasks still open on the last GRACE_DAYS days (newest first is not needed: oldest first), [{date, left}].
 function backfillPending(tasks, today, idx, leave) {
   var out = [];

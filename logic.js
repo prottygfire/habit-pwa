@@ -1,4 +1,4 @@
-// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, todos.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
+// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, budget.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
 // Pure habit logic. Single source of truth: build.py copies this to gas/Logic.gs and web/logic.js.
 // Runs in Apps Script (V8), browsers and tests. No Date.now / time zones: callers pass 'YYYY-MM-DD' and 'HH:MM'.
 //
@@ -1468,86 +1468,8 @@ function mergeMeal(existing, input) {
 // Meal to preselect for a clock hour (0-23).
 function defaultMeal(hour) { return hour < 10 ? '早餐' : hour < 15 ? '午餐' : hour < 21 ? '晚餐' : '消夜'; }
 
-// Custom reminders (待辦提醒) and the budget view, ported from the old 手機記錄 project (mobile_reminders/src/Logic.gs and BudgetLogic.gs).
-// The reminders themselves are still sent by that project's 5-minute trigger from the same sheet 提醒清單; the habit app only edits the list.
-// Concatenated after ledger.js by build.py; it uses logic.js functions (toDate_, ...) directly.
-
-function isValidDate(dateStr) {
-  try { toDate_(dateStr); return true; } catch (e) { return false; }
-}
-
-function normalizeTime(raw) {
-  var m = /^(\d{1,2}):(\d{2})$/.exec(String(raw).trim());
-  if (!m || +m[1] > 23 || +m[2] > 59) throw new Error('時間格式需為 HH:MM');
-  return (m[1].length < 2 ? '0' : '') + m[1] + ':' + m[2];
-}
-
-// Validates and normalises user-supplied todo input; the id is assigned by the caller.
-// repeat: once (needs a date) / daily / weekly (weekdays 0-6, Sunday = 0) / monthly (monthDay 1-31).
-function validateTodo(t) {
-  var text = String(t.text || '').trim();
-  if (!text) throw new Error('請填寫提醒內容');
-  var time;
-  try { time = normalizeTime(t.time); } catch (e) { throw new Error('時間格式需為 HH:MM'); }
-  var repeat = t.repeat || 'once';
-  if (['once', 'daily', 'weekly', 'monthly'].indexOf(repeat) === -1) throw new Error('重複方式不正確');
-  var date = '', weekdays = [], monthDay = 0;
-  if (repeat === 'once') {
-    date = String(t.date || '');
-    if (!isValidDate(date)) throw new Error('請選擇有效日期');
-  } else if (repeat === 'weekly') {
-    weekdays = (t.weekdays || []).map(Number);
-    if (!weekdays.length || weekdays.some(function (w) { return !(w >= 0 && w <= 6 && w % 1 === 0); })) throw new Error('請選擇星期');
-  } else if (repeat === 'monthly') {
-    monthDay = Number(t.monthDay);
-    if (!(monthDay >= 1 && monthDay <= 31 && monthDay % 1 === 0)) throw new Error('每月日期需為 1~31 日');
-  }
-  return {
-    id: t.id || '', text: text, time: time, repeat: repeat, date: date, weekdays: weekdays, monthDay: monthDay,
-    enabled: t.enabled === undefined ? true : !!t.enabled, done: !!t.done, lastSent: t.lastSent || ''
-  };
-}
-
-// The next day a todo is due on or after `today` ('' when it never comes again). Sunday = 0 in t.weekdays, like the reminder sheet.
-function todoNextDate(t, today) {
-  if (t.repeat === 'once') return t.date || '';
-  var i, d;
-  if (t.repeat === 'daily') return today;
-  if (t.repeat === 'weekly') {
-    for (i = 0; i < 7; i++) { d = addDays(today, i); if ((t.weekdays || []).indexOf(weekdayOf(d) % 7) >= 0) return d; }
-    return '';
-  }
-  if (t.repeat === 'monthly') {
-    for (i = 0; i < 62; i++) {
-      d = addDays(today, i);
-      var dom = Number(d.slice(8, 10)), last = daysInMonth_(d.slice(0, 7));
-      if (dom === Math.min(Number(t.monthDay), last)) return d;
-    }
-  }
-  return '';
-}
-
-// Splits the list for the 待辦 page: today / within 7 days / later (soonest first), and past (done, or a one-time item whose day has gone).
-function groupTodos(todos, today) {
-  var g = { today: [], week: [], later: [], past: [] }, week = addDays(today, 7);
-  function key(t) { return (todoNextDate(t, today) || '9999-99-99') + ' ' + (t.time || ''); }
-  todos.forEach(function (t) {
-    var nx = todoNextDate(t, today);
-    if (t.done || !nx || (t.repeat === 'once' && nx < today)) g.past.push(t);
-    else if (nx === today) g.today.push(t);
-    else if (nx <= week) g.week.push(t);
-    else g.later.push(t);
-  });
-  ['today', 'week', 'later'].forEach(function (k) { g[k].sort(function (a, b) { return key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0; }); });
-  g.past.sort(function (a, b) { return (b.date || '') < (a.date || '') ? -1 : 1; });
-  return g;
-}
-
-function describeTodo(t) {
-  var wd = ['日', '一', '二', '三', '四', '五', '六'];
-  var when = { once: t.date, daily: '每天', weekly: '每週' + (t.weekdays || []).map(function (d) { return wd[d]; }).join('、'), monthly: '每月' + t.monthDay + '日' }[t.repeat];
-  return when + ' ' + t.time;
-}
+// Budget view, ported from the old 手機記錄 project (mobile_reminders/src/BudgetLogic.gs).
+// Concatenated after ledger.js by build.py.
 
 // ---- Budget (read-only view of the old budget alerts). Budget = mean monthly spend over the last 12 months x BUDGET_BUFFER, unless overridden. ----
 

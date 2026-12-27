@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-28 v51';
+  var VERSION = '2026-12-28 v52';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -986,7 +986,6 @@
     });
   }
 
-  // Home has two sub-tabs like MyRoutine's 日常作息 / 待辦事項; the 待辦 pane is the same one as 記錄 > 待辦.
   // 今日頁頂端：只在「有沒送出的紀錄、同步失敗、後端不是最新版」時出現；點一下立刻重試
   function syncBannerNode() {
     if (!state.cfg) return null;
@@ -998,12 +997,8 @@
   }
 
   function renderToday() {
-    var pane = state.homePane === 'todo' ? 'todo' : 'habits';
-    var seg = h('div', { class: 'seg' }, [['habits', '日常作息'], ['todo', '待辦事項']].map(function (p) {
-      return h('button', { class: 'btn' + (pane === p[0] ? ' on' : ''), 'aria-pressed': String(pane === p[0]), onclick: function () { state.homePane = p[0]; render(); } }, p[1]);
-    }));
     var ban = syncBannerNode();
-    return (ban ? [ban] : []).concat([seg]).concat(pane === 'todo' ? todoPane(ledgerState()) : renderTodayHabits().concat(roadmapTodayCard() || []));
+    return (ban ? [ban] : []).concat(renderTodayHabits(), roadmapTodayCard() || []);
   }
 
   function renderTodayHabits() {
@@ -1729,7 +1724,7 @@
 
   function renderMore() {
     var items = [
-      ['ledger', '📒', '記錄', '記帳、餐費、日記、待辦、預算'],
+      ['ledger', '📒', '記錄', '記帳、餐費、日記、預算'],
       ['game', '🏅', '成就', '技能等級、本月打卡、成就徽章'],
       ['rewards', '⭐', '星幣與兌換', '星幣餘額、兌換獎勵、免責券、兌換紀錄'],
       ['dreams', '🌠', '夢想', '50 夢想清單與自動進度（資料在「50夢想」試算表）'],
@@ -2120,148 +2115,16 @@
         h('button', { class: 'btn small', style: 'margin-top:8px', onclick: function () { state.ledgerTried = false; state.data.ledger = null; goTab('ledger'); } }, '重新檢查')));
       return nodes;
     }
-    nodes.push(h('div', { class: 'seg' }, [['expense', '記帳'], ['meal', '餐費'], ['diary', '日記'], ['todo', '待辦'], ['budget', '預算']].map(function (p) {
+    nodes.push(h('div', { class: 'seg' }, [['expense', '記帳'], ['meal', '餐費'], ['diary', '日記'], ['budget', '預算']].map(function (p) {
       return h('button', { class: 'btn' + (L0.pane === p[0] ? ' on' : ''), 'aria-pressed': String(L0.pane === p[0]), onclick: function () { L0.pane = p[0]; render(); } }, p[1]);
     })));
-    if (L0.pane === 'todo' || L0.pane === 'budget') {
-      (L0.pane === 'todo' ? todoPane(L0) : budgetPane()).forEach(function (n) { nodes.push(n); });
+    if (L0.pane === 'budget') {
+      budgetPane().forEach(function (n) { nodes.push(n); });
       return nodes;
     }
     nodes.push(dayChips(L0));
     nodes.push(L0.pane === 'expense' ? expenseForm(L0, lg) : L0.pane === 'meal' ? mealForm(L0, lg) : diaryForm(L0, lg));
     if (L0.pane !== 'diary') ledgerDayList(L0, lg).forEach(function (n) { nodes.push(n); });
-    return nodes;
-  }
-
-  // ---- 待辦提醒 (the reminders are still sent by the old project's trigger from the same sheet) ----
-
-  function loadTodos() {
-    if (!state.cfg || state.todosLoading) return;
-    state.todosLoading = true; state.todosError = '';
-    api('todoList').then(function (res) { state.todos = res.todos; })
-      .catch(function (e) { state.todosError = e.network ? '需要網路才能看待辦' : e.message; })
-      .then(function () { state.todosLoading = false; if (todoVisible()) render(); });
-  }
-
-  function todoVisible() { return state.tab === 'ledger' || (state.tab === 'today' && state.homePane === 'todo'); }
-
-  function todoDo(action, payload, okMsg, local) {
-    api(action, payload).then(function () { if (local) local(); toast(okMsg); if (todoVisible()) render(); })
-      .catch(function (e) { toast(e.network ? '需要網路' : e.message); });
-  }
-
-  function todoDraft(L0) {
-    if (!L0.todoDraft) L0.todoDraft = { text: '', time: '09:00', repeat: 'once', date: today(), weekdays: [], monthDay: '' };
-    return L0.todoDraft;
-  }
-
-  // Delete without asking, but with a 6-second 復原 (the row is written back with the same id).
-  function removeTodo(t) {
-    state.todos = (state.todos || []).filter(function (x) { return x.id !== t.id; });
-    render();
-    api('todoDelete', { id: t.id }).then(function () {
-      toast('已刪除「' + t.text.slice(0, 12) + '」', { label: '復原', fn: function () {
-        api('todoSave', { todo: { id: t.id, text: t.text, time: t.time, repeat: t.repeat, date: t.date, weekdays: t.weekdays, monthDay: t.monthDay, enabled: t.enabled, done: t.done, lastSent: t.lastSent } })
-          .then(function () { state.todos = null; loadTodos(); toast('已復原'); })
-          .catch(function (e) { toast(e.network ? '需要網路才能復原' : e.message); });
-      } });
-    }).catch(function (e) { state.todos = null; loadTodos(); toast(e.network ? '需要網路才能刪除' : e.message); });
-  }
-
-  // Swipe a card sideways (either direction, 90px) to run onSwipe; a short drag springs back. Buttons inside keep working.
-  function swipeable(el, onSwipe) {
-    var sx = 0, sy = 0, dx = 0, on = false, moved = false;
-    el.style.touchAction = 'pan-y';
-    el.addEventListener('pointerdown', function (ev) {
-      if (ev.target.closest && ev.target.closest('button,input,select,a,label')) return;
-      on = true; moved = false; sx = ev.clientX; sy = ev.clientY; dx = 0; el.style.transition = 'none';
-    });
-    el.addEventListener('pointermove', function (ev) {
-      if (!on) return;
-      dx = ev.clientX - sx;
-      if (!moved && Math.abs(dx) < 12) return;
-      if (!moved && Math.abs(ev.clientY - sy) > Math.abs(dx)) { on = false; return; }
-      moved = true;
-      el.style.transform = 'translateX(' + dx + 'px)';
-      el.style.opacity = String(Math.max(0.3, 1 - Math.abs(dx) / 220));
-    });
-    function end() {
-      if (!on) return;
-      on = false;
-      el.style.transition = 'transform .18s, opacity .18s';
-      if (moved && Math.abs(dx) >= 90) {
-        el.style.transform = 'translateX(' + (dx > 0 ? 120 : -120) + '%)';
-        el.style.opacity = '0';
-        setTimeout(onSwipe, 170);
-      } else { el.style.transform = ''; el.style.opacity = ''; }
-    }
-    el.addEventListener('pointerup', end);
-    el.addEventListener('pointercancel', end);
-    el.addEventListener('pointerleave', end);
-    return el;
-  }
-
-  function todoCard(t) {
-    var off = !t.enabled || t.done;
-    return swipeable(h('div', { class: 'card swipe' + (off ? ' inactive' : '') },
-      h('div', { class: 'name' }, t.text),
-      h('div', { class: 'muted' }, describeTodo(t) + (t.done ? '（已完成）' : t.enabled ? '' : '・不提醒') + '　‹ 左右滑可刪除 ›'),
-      h('div', { class: 'row', style: 'margin-top:8px' },
-        t.done ? null : h('button', { class: 'btn small', onclick: function () { todoDo('todoPatch', { id: t.id, patch: { done: true } }, '已完成', function () { t.done = true; }); } }, '完成'),
-        h('button', { class: 'btn small', onclick: function () { todoDo('todoPatch', { id: t.id, patch: { enabled: !t.enabled } }, t.enabled ? '不再提醒' : '會用 Telegram 提醒', function () { t.enabled = !t.enabled; }); } }, t.enabled ? '關提醒' : '開提醒'),
-        h('span', { class: 'grow' }),
-        h('button', { class: 'btn small danger', onclick: function () { removeTodo(t); } }, '刪除'))), function () { removeTodo(t); });
-  }
-
-  function todoPane(L0) {
-    var nodes = [];
-    if (!state.todos) {
-      if (!state.todosLoading && !state.todosError) loadTodos();
-      nodes.push(h('p', { class: 'muted' }, state.todosError || '載入中…'));
-      if (state.todosError) nodes.push(h('button', { class: 'btn small', onclick: function () { state.todosError = ''; render(); } }, '重試'));
-      return nodes;
-    }
-    if (!state.todos.length) nodes.push(h('p', { class: 'muted' }, '還沒有待辦。'));
-    var g = groupTodos(state.todos, today());
-    [['今天', g.today], ['本週（7 天內）', g.week], ['之後', g.later]].forEach(function (sec) {
-      if (!sec[1].length) return;
-      nodes.push(h('h2', null, sec[0] + '　' + sec[1].length));
-      sec[1].forEach(function (t) { nodes.push(todoCard(t)); });
-    });
-    if (state.todos.length && !g.today.length && !g.week.length && !g.later.length) nodes.push(h('p', { class: 'muted' }, '今天起沒有待辦。'));
-    if (g.past.length) {
-      var past = h('details', { class: 'pastbox', open: !!state.todoPastOpen },
-        h('summary', null, '過去／已完成　' + g.past.length),
-        g.past.map(function (t) { return todoCard(t); }));
-      past.addEventListener('toggle', function () { state.todoPastOpen = past.open; });
-      nodes.push(past);
-    }
-    var d = todoDraft(L0), WD = ['日', '一', '二', '三', '四', '五', '六'];
-    nodes.push(h('h2', null, '新增'));
-    var form = h('form', { class: 'card', onsubmit: function (ev) {
-      ev.preventDefault();
-
-      var todo = { text: d.text, time: d.time, repeat: d.repeat, date: d.date, weekdays: d.weekdays, monthDay: d.monthDay, enabled: d.remind !== false };
-      try { validateTodo(todo); } catch (e) { toast(e.message); return; }
-      api('todoSave', { todo: todo }).then(function () { d.text = ''; toast('已新增提醒'); state.todos = null; loadTodos(); })
-        .catch(function (e) { toast(e.network ? '需要網路' : e.message); });
-    } },
-      h('label', { class: 'f', for: 't-text' }, '內容（會顯示在 Telegram 通知上，請勿填金額或私密資訊）'),
-      h('input', { type: 'text', id: 't-text', autocomplete: 'off', value: d.text, oninput: function (ev) { d.text = ev.target.value; } }),
-      h('label', { class: 'f', for: 't-time' }, '時間'),
-      h('input', { type: 'time', id: 't-time', value: d.time, oninput: function (ev) { d.time = ev.target.value; } }),
-      h('label', { class: 'f', for: 't-rep' }, '重複'),
-      h('select', { id: 't-rep', onchange: function (ev) { d.repeat = ev.target.value; render(); } },
-        [['once', '一次'], ['daily', '每天'], ['weekly', '每週'], ['monthly', '每月']].map(function (o) { return h('option', { value: o[0], selected: d.repeat === o[0] }, o[1]); })),
-      d.repeat === 'once' ? h('div', null, h('label', { class: 'f', for: 't-date' }, '日期'), h('input', { type: 'date', id: 't-date', value: d.date, oninput: function (ev) { d.date = ev.target.value; } })) : null,
-      d.repeat === 'weekly' ? h('div', null, h('label', { class: 'f' }, '星期'), h('div', { class: 'flags' }, WD.map(function (w, i) {
-        var on = d.weekdays.indexOf(i) >= 0;
-        return h('button', { class: 'fl' + (on ? ' on' : ''), type: 'button', 'aria-pressed': String(on), onclick: function () { if (on) d.weekdays = d.weekdays.filter(function (x) { return x !== i; }); else d.weekdays = d.weekdays.concat([i]); render(); } }, w);
-      }))) : null,
-      d.repeat === 'monthly' ? h('div', null, h('label', { class: 'f', for: 't-md' }, '每月幾號（31 號在小月會改到月底）'), h('input', { type: 'number', id: 't-md', min: '1', max: '31', inputmode: 'numeric', value: d.monthDay, oninput: function (ev) { d.monthDay = ev.target.value; } })) : null,
-      h('label', { class: 'row f' }, h('input', { type: 'checkbox', checked: d.remind !== false, onchange: function (ev) { d.remind = ev.target.checked; } }), ' 到時間用 Telegram 提醒（取消勾選＝只是記在清單裡）'),
-      h('button', { class: 'btn primary', type: 'submit', style: 'margin-top:12px;width:100%' }, '新增'));
-    nodes.push(form);
     return nodes;
   }
 

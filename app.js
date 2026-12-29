@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v59';
+  var VERSION = '2026-12-29 v60';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -366,6 +366,8 @@
     var g = game(), seen = LS.get('habit.seen', null);
     var cur = { ach: g.achievements.filter(function (a) { return a.unlocked; }).map(function (a) { return a.id; }), levels: {} };
     SKILLS.forEach(function (s) { cur.levels[s] = g.skills[s].level; });
+    var win = winterNow();
+    cur.winter = win.steps.filter(function (x) { return x.reached; }).length;
     if (!seen) { LS.set('habit.seen', cur); return; }
     var items = [];
     g.achievements.forEach(function (a) {
@@ -374,6 +376,7 @@
     SKILLS.forEach(function (s) {
       if (g.skills[s].level > (seen.levels[s] || 1)) items.push({ icon: '⬆️', text: s + ' 升到 Lv' + g.skills[s].level + '「' + g.skills[s].title + '」' });
     });
+    if (seen.winter !== undefined && cur.winter > seen.winter) { var wn = win.steps[cur.winter - 1]; items.unshift({ icon: '❄️', text: '冬季挑戰滿 ' + wn.at + ' 格，解鎖' + (wn.name ? '「' + wn.name + '」！' : '獎勵！去選一個') }); }
     LS.set('habit.seen', cur);
     if (items.length > 3) items = [{ icon: '🎉', text: '新增 ' + items.length + ' 項成就與升級，到「成就」頁看看' }];
     items.forEach(function (i) { pushBanner(i.icon, i.text); });
@@ -911,7 +914,7 @@
     host.textContent = '';
     host.dataset.key = key;
     var c = ctx();
-    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
+    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'winter' ? winterModal() : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
     var first = host.querySelector('input,button');
     if (first) first.focus();
   }
@@ -1053,12 +1056,62 @@
     }
     var done = trainOn(QUICK_ITEM, date), moved = moveDays(gameData()), gap = moved[date] ? 0 : moveGap(moved, date);
     var start = h('button', { class: 'btn' + (moved[date] ? ' small' : ' primary grow'), type: 'button', onclick: function () { setQuick({ date: date, start: Date.now(), seed: quickSeed() }); } }, done ? '再動 5 分鐘' : '🔥 先動 5 分鐘');
-    if (moved[date]) return h('div', { class: 'card row quick' }, h('span', { class: 'grow muted' }, done ? '✓ 今天先動了 ' + done.minutes + ' 分鐘' : '✓ 今天已經運動過了'), start);
+    var win = winterLine(moved);
+    if (moved[date]) return h('div', { class: 'card quick moved' }, h('div', { class: 'row' }, h('span', { class: 'grow muted' }, done ? '✓ 今天先動了 ' + done.minutes + ' 分鐘' : '✓ 今天已經運動過了'), start), win);
     return h('div', { class: 'card quick' },
       gap >= RETURN_GAP_DAYS ? h('div', null, h('b', null, '👋 歡迎回來'), '　今天動一下就多 ' + RETURN_COINS + ' 星幣') : h('div', null, '天氣冷，先動 5 分鐘就好，做完想停就停。'),
       h('div', { class: 'muted' }, quickMoves(quickSeed(), easy).map(function (x) { return x.name; }).join(' → ') + '（室內、不用器材、不用跳）'),
       h('div', { class: 'row', style: 'margin-top:8px' }, start,
-        h('button', { class: 'btn', type: 'button', onclick: function () { state.quickShift = (state.quickShift || 0) + 1; render(); } }, '換一組')));
+        h('button', { class: 'btn', type: 'button', onclick: function () { state.quickShift = (state.quickShift || 0) + 1; render(); } }, '換一組')), win);
+  }
+
+  // ---- 冬季挑戰 (quickstart.js): one line on 今日, the squares and the rewards in a sheet ----
+  function winterNow(moved) { return winterState(moved || moveDays(gameData()), today(), (state.data.settings || {}).winter); }
+  function winterLine(moved) {
+    var w = winterNow(moved), ready = w.steps.filter(function (x) { return x.reached && !x.got; });
+    if (!w.show || (w.over && !ready.length)) return null;
+    var nx = w.steps.filter(function (x) { return !x.reached; })[0];
+    var tail = ready.length ? '🎁 有獎勵可以領' : nx ? '再 ' + w.next + ' 格' + (nx.name ? '解鎖「' + nx.name + '」' : '解鎖獎勵（還沒選）') : '全部集滿！';
+    return h('button', { class: 'btn winline', type: 'button', onclick: function () { state.modal = { type: 'winter', task: { id: 'winter' }, date: today() }; renderModal(); } },
+      h('span', { class: 'row' }, h('span', { class: 'grow' }, '❄️ 冬季挑戰 ' + w.n + '/' + WINTER_STEPS[2]), h('span', { class: ready.length ? '' : 'muted' }, tail + ' ›')),
+      h('span', { class: 'bar thin', 'aria-hidden': 'true' }, h('i', { style: 'width:' + Math.min(100, Math.round(w.n / WINTER_STEPS[2] * 100)) + '%' })));
+  }
+  // change(names, got) edits the copies; shown at once, taken back when the server does not accept it
+  function saveWinter(change, okText) {
+    var st = state.data.settings = state.data.settings || {}, old = st.winter || '', sv = winterSaved(old) || winterSaved('');
+    change(sv.names, sv.got);
+    var value = JSON.stringify(sv);
+    function show(v) { st.winter = v; LS.set('habit.data', state.data); render(); if (state.modal && state.modal.type === 'winter') redrawModal(); }
+    show(value);
+    api('setSetting', { key: 'winter', value: value }).then(function () { if (okText) { state.pop = { id: '', text: '', confetti: true }; toast(okText); render(); } })
+      .catch(function (e) { (state.data.settings = state.data.settings || {}).winter = old; show(old); toast(e.network ? '需要網路，沒有存到' : e.message); });
+  }
+  function winterModal() {
+    var w = winterNow(), max = WINTER_STEPS[2], cells = [];
+    for (var i = 0; i < max; i++) {
+      var d = w.dates[i], gift = WINTER_STEPS.indexOf(i + 1) >= 0;
+      cells.push(h('span', { class: 'wc' + (d ? ' on' : '') + (gift ? ' gift' : ''), title: d || '' }, gift ? '🎁' : d ? '❄️' : String(i + 1), d ? h('small', null, md(d)) : null));
+    }
+    var names = dget('rewards').filter(function (r) { return r.active && r.type !== '免責券'; }).map(function (r) { return r.name; });
+    var rows = w.steps.map(function (x, k) {
+      var opts = (x.name && names.indexOf(x.name) < 0 ? [x.name] : []).concat(names);
+      var pick = h('select', { class: 'grow', 'aria-label': x.at + ' 格的獎勵', onchange: function () {
+        var v = pick.value;
+        if (v === '_own') { v = (prompt('想要什麼獎勵？（30 字內）', x.name) || '').trim().slice(0, 30); if (!v) { redrawModal(); return; } }
+        saveWinter(function (n) { n[k] = v; });
+      } }, [h('option', { value: '', selected: !x.name }, '選一個獎勵…')].concat(opts.map(function (n) { return h('option', { value: n, selected: n === x.name }, n); }), [h('option', { value: '_own' }, '✏️ 自己輸入…')]));
+      return h('div', { class: 'winstep' + (x.reached ? ' on' : '') }, h('div', null, h('b', null, '🎁 ' + x.at + ' 格'), h('span', { class: 'muted' }, x.got ? '　已領取 ' + md(x.got) : x.reached ? '　' + md(x.date) + ' 解鎖！' : '　還差 ' + (x.at - w.n) + ' 格')),
+        x.got ? h('div', null, x.name) : h('div', { class: 'row' }, pick, x.reached ? h('button', { class: 'btn primary', type: 'button', disabled: !x.name, onclick: function () {
+          if (confirm('領取「' + x.name + '」？領了就不能再換。')) saveWinter(function (n, g) { g[k] = today(); }, '🎉 好好享受「' + x.name + '」！');
+        } }, '領取') : null));
+    });
+    return modalShell('❄️ 冬季挑戰', h('div', null,
+      h('p', { class: 'muted' }, w.over ? '挑戰結束了，你一共動了 ' + w.n + ' 天。獎勵可以領到 ' + md(WINTER_CLAIM_TO) + '。' : '有運動的日子就集一格，到 ' + md(WINTER_TO) + ' 還有 ' + w.daysLeft + ' 天。中間停了也不會歸零。'),
+      h('div', { class: 'wingrid' }, cells),
+      w.n > max ? h('p', { class: 'muted' }, '已經動了 ' + w.n + ' 天，超過目標 ' + (w.n - max) + ' 天！') : null,
+      rows,
+      h('p', { class: 'muted' }, '獎勵不用花星幣。先動 5 分鐘、晨間鍛鍊、深蹲、核心、重訓、瑜珈、跑步、限時挑戰都算；一天最多一格，走路和飯前飯後運動不算。'),
+      h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
   }
 
   function renderToday() {
@@ -1104,7 +1157,7 @@
     } else if (daysBetween(date, today()) <= GRACE_DAYS && !onLeave) {
       nodes.push(h('p', { class: 'muted' }, '這天可以補登：補的點數和當天打勾完全一樣。'));
     }
-    if (isToday && !onLeave) { var qk = quickCard(date); nodes.splice(qk.classList.contains('row') ? 2 : 1, 0, qk); }   // on top until you have moved today, then one line under the summary
+    if (isToday && !onLeave) { var qk = quickCard(date); nodes.splice(qk.classList.contains('moved') ? 2 : 1, 0, qk); }   // on top until you have moved today, then one line under the summary
     if (onLeave) nodes.push(h('p', { class: 'muted' }, '請假日不提醒，也不計入完成率。'));
     if (!onLeave) nodes.push(dayStateBar(date));
     groupBySlot(daily, c, date, nodes);

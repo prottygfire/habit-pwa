@@ -2980,6 +2980,31 @@ function returnBonus(moved, date) {
   return date >= RETURN_FROM && moved[date] && moveGap(moved, date) >= RETURN_GAP_DAYS ? RETURN_COINS : 0;
 }
 
+// ---- 冬季挑戰: every day with exercise you set out to do (moveDays) fills one square, gaps cost nothing. 10, 20 and 30 squares each unlock a
+// reward you picked yourself; it is free, no coins are spent. ----
+var WINTER_FROM = '2026-12-29', WINTER_TO = '2027-02-28', WINTER_CLAIM_TO = '2027-03-14';   // two more weeks to collect what was unlocked
+var WINTER_STEPS = [10, 20, 30];
+
+// 設定 key 'winter': {"names": [3 texts], "got": [3 dates or '']}. -> the cleaned object, or null when the text is not valid.
+function winterSaved(text) {
+  var o;
+  try { o = text ? JSON.parse(text) : {}; } catch (e) { return null; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  var names = o.names || ['', '', ''], got = o.got || ['', '', ''];
+  if (!Array.isArray(names) || !Array.isArray(got) || names.length !== WINTER_STEPS.length || got.length !== WINTER_STEPS.length) return null;
+  if (names.some(function (x) { return typeof x !== 'string' || x.length > 30; }) || got.some(function (x) { return typeof x !== 'string' || !/^(\d{4}-\d{2}-\d{2})?$/.test(x); })) return null;
+  return { names: names.slice(), got: got.slice() };
+}
+
+// -> {show, over, n, dates (one per square), daysLeft (today included), next (squares to the next reward, 0 = all reached), steps: [{at, name, got, reached, date}]}
+function winterState(moved, today, saved) {
+  var dates = Object.keys(moved).filter(function (d) { return d >= WINTER_FROM && d <= WINTER_TO && d <= today; }).sort(), n = dates.length;
+  var sv = winterSaved(saved) || winterSaved('');
+  var steps = WINTER_STEPS.map(function (at, i) { return { at: at, name: sv.names[i], got: sv.got[i], reached: n >= at, date: n >= at ? dates[at - 1] : '' }; });
+  var open = steps.filter(function (x) { return !x.reached; })[0];
+  return { show: today >= WINTER_FROM && today <= WINTER_CLAIM_TO, over: today > WINTER_TO, n: n, dates: dates, daysLeft: Math.max(0, daysBetween(today, WINTER_TO) + 1), next: open ? open.at - n : 0, steps: steps };
+}
+
 // 前後端對照與同步狀態（純函式）。
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。

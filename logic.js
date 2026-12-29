@@ -1333,6 +1333,149 @@ function monthReviewText(rev) {
   return L.join('\n');
 }
 
+// ---- 健康頁的區塊：順序與顯示 ----
+
+// saved: {order: [key], hidden: {key: 1}} from this phone. Blocks added by a later version (not in the saved order) appear at their default place.
+function healthLayout(saved, keys) {
+  saved = saved || {};
+  var hidden = saved.hidden || {}, order = (saved.order || []).filter(function (k, i, a) { return keys.indexOf(k) >= 0 && a.indexOf(k) === i; });
+  keys.forEach(function (k, i) {
+    if (order.indexOf(k) >= 0) return;
+    var prev = i ? order.indexOf(keys[i - 1]) : -1;
+    order.splice(prev + 1, 0, k);
+  });
+  return order.map(function (k) { return { key: k, show: !hidden[k] }; });
+}
+
+function moveInList(list, key, step) {
+  var a = list.slice(), i = a.indexOf(key), j = i + step;
+  if (i < 0 || j < 0 || j >= a.length) return a;
+  a[i] = a[j]; a[j] = key;
+  return a;
+}
+
+// ---- 今日健康小語: fixed rules, no AI and no randomness. The same data on the same day always gives the same lines ----
+
+var NOTE_HR_DAYS_ = 28, NOTE_HR_MIN_N_ = 7;
+var NOTE_DIET_TIP_ = { '🥤': '今天先把一杯飲料換成無糖茶或氣泡水', '🍟': '下一餐改選烤、滷或蒸的', '🍷': '今晚讓身體休息，不喝酒', '🍩': '想吃甜的時候，先拿一份水果' };
+var NOTE_SLEEP_TIPS_ = ['今晚比平常早 30 分鐘放下手機', '今晚把上床時間往前挪 20 分鐘', '下午之後不喝咖啡，今晚會比較好睡'];
+var NOTE_MOVE_NAME_ = { strength: '重訓', yoga: '瑜伽', interval: '間歇訓練' };   // cardio keeps the watch's own name (跑步, 走路, ...)
+var NOTE_CHEERS_ = ['慢慢來，照顧身體看的是長期，不是一天的分數。', '今天只要做好一件小事，就是往前走。', '你有持續記錄，這本身就是很好的習慣。', '狀態有高有低很正常，穩定比完美重要。'];
+
+// The night's lowest heart rate against your own last 28 days. (Not rhr: that field is the resting rate on some days and the lowest on others.)
+// -> {value, avg, diff, high, low} or null while there is too little to compare.
+function heartCheck(health, today) {
+  var rows = (health || []).filter(function (r) { return Number(r.hrMin) > 0 && r.date <= today; }).sort(byDateAsc_), last = rows[rows.length - 1];
+  if (!last || last.date < addDays(today, -1)) return null;
+  var past = rows.filter(function (r) { return r.date < last.date && r.date >= addDays(last.date, -NOTE_HR_DAYS_); }).map(function (r) { return Number(r.hrMin); });
+  if (past.length < NOTE_HR_MIN_N_) return null;
+  var avg = mean_(past), sd = stdev_(past), diff = Number(last.hrMin) - avg;
+  return { date: last.date, value: Number(last.hrMin), avg: avg, diff: diff, high: diff >= Math.max(4, 1.3 * sd), low: -diff >= Math.max(3, sd) };
+}
+
+// data: {health, workouts, train, tasks, logs, zone}. -> [{kind: 'praise'|'advice'|'cheer', topic, icon, text}], at most four lines, [] without any data.
+function healthNote(data, today) {
+  var yes = addDays(today, -1), good = [], bad = [], up = [], dayNo = Math.abs(daysBetween('2026-01-01', today));
+  function pick(list) { return list[dayNo % list.length]; }
+  function hrs(m) { m = Math.round(m); return Math.floor(m / 60) + ' 小時' + (m % 60 ? ' ' + m % 60 + ' 分' : ''); }
+  function add(list, score, topic, icon, text) { list.push({ score: score, topic: topic, icon: icon, text: text }); }
+
+  // 睡眠
+  var sl = sleepSummary(data.health, today), night = sl.last && sl.last.date === today ? sl.last : null, slept = night ? Number(night.sleepMin) : 0;
+  if (night) {
+    if (slept >= 420) add(good, 3, 'sleep', '😴', '昨晚睡了 ' + hrs(slept) + '，睡得很足。');
+    else if (slept >= 360 && sl.sleepMin && slept >= sl.sleepMin + 30) add(good, 2, 'sleep', '😴', '昨晚睡了 ' + hrs(slept) + '，比近 7 天平均多。');
+    if (slept < 180) add(bad, 2, 'sleep', '😴', '手錶昨晚只記到 ' + hrs(slept) + '的睡眠，可能分段睡或沒戴好。覺得累的話，今天放慢一點、早點休息。');
+    else if (slept < 300) add(bad, 4, 'sleep', '😴', '昨晚只睡 ' + hrs(slept) + '，明顯不夠。' + pick(NOTE_SLEEP_TIPS_) + '。');
+    else if (slept < 360) add(bad, 2, 'sleep', '😴', '昨晚睡 ' + hrs(slept) + '，不到 6 小時。' + pick(NOTE_SLEEP_TIPS_) + '。');
+  }
+  if (sl.alert) add(bad, 3, 'sleep', '😴', '這週入睡比前兩週晚了約 ' + Math.round(sl.drift) + ' 分鐘，今晚試著提早 15 分鐘上床。');
+  else if (sl.drift !== null && sl.n >= 3 && sl.drift <= -20) add(good, 2, 'sleep', '😴', '這週比前兩週早睡了約 ' + Math.round(-sl.drift) + ' 分鐘，作息在往前調。');
+
+  // 心率
+  var hr = heartCheck(data.health, today);
+  if (hr && hr.high) add(bad, 3, 'heart', '❤️', '最低心率 ' + hr.value + '，比你平常高 ' + Math.round(hr.diff) + ' 下，可能是累積疲勞。今天多喝水、強度放輕。');
+  if (hr && hr.low) add(good, 2, 'heart', '❤️', '最低心率 ' + hr.value + '，比你平常低 ' + Math.round(-hr.diff) + ' 下，恢復得不錯。');
+
+  var yRow = rowsBetween_(data.health, yes, yes)[0], steps = yRow ? Number(yRow.steps) || 0 : 0;
+
+  // 運動: the same list the training plan counts (a tick and its watch session are one workout, an everyday stroll is not one)
+  var acts = [], from14 = addDays(today, -13), d;
+  for (d = today; d > addDays(today, -21); d = addDays(d, -7)) acts = acts.concat(trainingActivities(d, data.train || [], data.workouts || [], data.zone));
+  acts = acts.filter(function (a) { return !a.off && a.date <= today && a.date >= from14; });
+  var week = acts.filter(function (a) { return a.date > addDays(today, -7); }), before = acts.filter(function (a) { return a.date <= addDays(today, -7); });
+  function cardio(list) { return list.reduce(function (s, a) { return s + (a.kind === 'cardio' ? a.minutes : 0); }, 0); }
+  function doneOn(day) {
+    var l = acts.filter(function (a) { return a.date === day; }).sort(function (a, b) { return b.minutes - a.minutes; })[0];
+    return l ? (NOTE_MOVE_NAME_[l.kind] || l.type || '訓練') + (l.minutes ? ' ' + l.minutes + ' 分鐘' : '') : '';
+  }
+  var cNow = cardio(week), cPrev = cardio(before), strength = week.filter(function (a) { return a.kind === 'strength'; }).length;
+  var tDone = doneOn(today), yDone = doneOn(yes), lastAct = acts.reduce(function (m, a) { return a.date > m ? a.date : m; }, '');
+  var streak = 0;
+  for (d = tDone ? today : yes; acts.some(function (a) { return a.date === d; }); d = addDays(d, -1)) streak++;
+  if (tDone) add(good, 4, 'move', '🏃', '今天已經完成' + tDone + '，很棒！');
+  else if (yDone) add(good, 3, 'move', '🏃', '昨天完成了' + yDone + '，做得好！');
+  else if (cNow >= 150) add(good, 2, 'move', '🏃', '近 7 天有氧 ' + cNow + ' 分鐘，超過 150 分鐘了。');
+  if ((data.train || []).length || (data.workouts || []).length) {
+    var gap = lastAct ? daysBetween(lastAct, today) : 14;
+    if (streak >= 6) add(bad, 2, 'move', '🏃', '已經連續練了 ' + streak + ' 天，今天安排伸展或散步，讓肌肉恢復。');
+    else if (gap >= 3 && steps >= 10000) add(bad, 1, 'move', '🏃', '走路量很夠，不過' + (lastAct ? '已經 ' + gap + ' 天' : '近兩週') + '沒有正式訓練，有空排一次 20 分鐘的重訓就好。');
+    else if (gap >= 3) add(bad, 3, 'move', '🏃', (lastAct ? '已經 ' + gap + ' 天' : '近兩週') + '沒有運動紀錄，今天先散步或快走 20 分鐘就好。');
+    else if (!strength) add(bad, 1, 'move', '🏃', '近 7 天還沒有重訓，找一天做 20 分鐘，維持肌肉量。');
+    else if (cNow < 75) add(bad, 1, 'move', '🏃', '近 7 天有氧 ' + cNow + ' 分鐘，離 150 還有一段，今天可以快走 20 分鐘。');
+  }
+  if (steps >= 10000) add(good, 1, 'step', '👟', '昨天走了 ' + Math.round(steps) + ' 步，活動量很夠。');
+  else if (steps > 0 && steps < 4000) add(bad, 1, 'step', '👟', '昨天只走了 ' + Math.round(steps) + ' 步，今天每坐一小時起來走一走。');
+
+  // 飲食
+  function eat(a, b) { return dietPeriod(data.tasks || [], data.logs || [], a, b); }
+  var yd = eat(yes, yes), dw = eat(addDays(today, -7), yes), dp = eat(addDays(today, -14), addDays(today, -8));
+  function net(p) { return dietSum_(p.totals, DIET_POS) - dietSum_(p.totals, DIET_NEG); }
+  function worst(p) { return DIET_NEG.slice().sort(function (a, b) { return p.totals[b] - p.totals[a]; })[0]; }
+  if (yd.days) {
+    var n = net(yd), w = worst(yd);
+    if (n >= 1) add(good, n >= 2 ? 3 : 1, 'diet', '🍽️', '昨天飲食加分比扣分多 ' + n + ' 次，吃得' + (n >= 2 ? '很好。' : '不錯。'));
+    else if (n <= -2) add(bad, n <= -4 ? 3 : 2, 'diet', '🍽️', '昨天飲食扣分比加分多 ' + -n + ' 次，主要是' + DIET_NAME[w] + '。' + NOTE_DIET_TIP_[w] + '。');
+  }
+  if (dw.days >= 4) {
+    var ww = DIET_NEG.slice().sort(function (a, b) { return dw.dayCounts[b] - dw.dayCounts[a]; })[0];
+    if (dw.dayCounts[ww] >= 4) add(bad, 1, 'diet', '🍽️', '近 7 天有 ' + dw.dayCounts[ww] + ' 天出現' + DIET_NAME[ww] + '。' + NOTE_DIET_TIP_[ww] + '。');
+    if (dw.dayCounts['🥬'] >= 5) add(good, 1, 'diet', '🍽️', '近 7 天有 ' + dw.dayCounts['🥬'] + ' 天吃到足量蔬菜，繼續保持。');
+  }
+
+  // 綜合: two signals together say more than each alone, so they replace the single lines
+  function drop(list, topics) { return list.filter(function (x) { return topics.indexOf(x.topic) < 0; }); }
+  if (hr && hr.high && slept >= 180 && slept < 360) {
+    bad = drop(bad, ['heart', 'sleep', 'move', 'step']);
+    add(bad, 6, 'recover', '🛌', '昨晚只睡 ' + hrs(slept) + '，最低心率又比平常高 ' + Math.round(hr.diff) + ' 下，身體還在恢復。' + (tDone ? '今天練過就夠了，早點休息。' : '今天改成散步或伸展，重訓往後挪一天。'));
+  } else if (hr && hr.high && yd.totals['🍷'] > 0) {
+    bad = drop(bad, ['heart', 'move']);
+    add(bad, 5, 'recover', '🛌', '昨天有喝酒，最低心率比平常高 ' + Math.round(hr.diff) + ' 下。今天多喝水、不再喝酒，運動放輕鬆。');
+  }
+
+  // 鼓勵: what improved against the week before
+  if (slept >= 420 && !(hr && hr.high) && !tDone && streak < 6) add(up, 4, 'cheer', '✨', '睡得夠、心率也沒有異常，今天很適合好好練一次。');
+  if (dw.days >= 4 && dp.days >= 4 && net(dw) - net(dp) >= 3) add(up, 3, 'cheer', '📈', '近 7 天飲食比前一週好，加減分差進步了 ' + (net(dw) - net(dp)) + ' 次，照這個方向走。');
+  if (cNow - cPrev >= 30) add(up, 2, 'cheer', '📈', '近 7 天有氧比前一週多 ' + (cNow - cPrev) + ' 分鐘，體能正在累積。');
+  var stepRows = rowsBetween_(data.health, addDays(today, -7), yes).filter(function (r) { return Number(r.steps) > 0; }), stepAvg = mean_(stepRows.map(function (r) { return Number(r.steps); }));
+  var oldSleep = mean_(rowsBetween_(data.health, addDays(today, -20), addDays(today, -7)).filter(hasSleep_).map(function (r) { return Number(r.sleepMin); }));
+  if (sl.n >= 4 && oldSleep && sl.sleepMin - oldSleep >= 20) add(up, 3, 'cheer', '📈', '近 7 天平均比前兩週多睡 ' + Math.round(sl.sleepMin - oldSleep) + ' 分鐘，身體會感謝你。');
+  if (stepRows.length >= 5 && stepAvg >= 10000) add(up, 1, 'cheer', '👟', '近 7 天平均每天走 ' + Math.round(stepAvg) + ' 步，底子打得很穩。');
+  if (dw.days === 7 && dayNo % 2) add(up, 0, 'cheer', '📝', '飲食已經連續 7 天都有記，看得見才改得動，繼續保持。');
+  if (strength >= 2) add(up, 1, 'cheer', '💪', '近 7 天重訓 ' + strength + ' 次，肌肉有持續收到訊號，很穩。');
+
+  if (!good.length && !bad.length && !up.length) return [];
+  function top(list) { return list.slice().sort(function (a, b) { return b.score - a.score; }); }   // stable: earlier topics win a tie
+  var out = [], g = top(good)[0], b = top(bad), cheer = top(up)[0];
+  function put(kind, x) { out.push({ kind: kind, topic: x.topic, icon: x.icon, text: x.text }); }
+  if (g) put('praise', g);
+  if (b[0]) put('advice', b[0]);
+  var second = b.filter(function (x) { return x.topic !== b[0].topic && x.score >= 2; })[0];
+  if (second) put('advice', second);
+  put('cheer', cheer || { topic: 'cheer', icon: '🌤️', text: pick(NOTE_CHEERS_) });
+  return out;
+}
+
 // Daily ledger helpers: expenses (記帳), meals (餐費) and the diary (日記). Ported from the old 手機記錄 project (mobile_reminders/src/Logic.gs),
 // so the rows written here have exactly the shape the rest of that system (budget alerts, pasting into the workbook) expects.
 // Concatenated after insights.js by build.py; it uses logic.js functions (toDate_, ...) directly.
@@ -1840,6 +1983,67 @@ function dietReview(tasks, logs, month, today) {
     if (worst) out.advice.push('⚠️ ' + worst.it.emoji + worst.it.name + '的天數比例比上月多了 ' + pct0_(worst.diff) + ' 個百分點，是本月最該先處理的一項。');
   }
   return out;
+}
+
+// ---- 飲食花園與拔河（健康頁）: how many good and bad ticks, per day and per month. Not capped, unlike the 飲食分 ----
+
+function dietSum_(counts, list) { return list.reduce(function (s, e) { return s + (counts[e] || 0); }, 0); }
+
+// net = good ticks − bad ticks of a day -> the plant that grows on it. level: 2 best .. -2 worst.
+function dietPlant(net) {
+  if (net >= 2) return { level: 2, emoji: '🌳', name: '大樹' };
+  if (net === 1) return { level: 1, emoji: '🌿', name: '長葉' };
+  if (net === 0) return { level: 0, emoji: '🌱', name: '小苗' };
+  if (net === -1) return { level: -1, emoji: '🍂', name: '落葉' };
+  return { level: -2, emoji: '🥀', name: '枯萎' };
+}
+
+// Every day of month 'YYYY-MM': {date, future, logged, good, bad, net, plant, meals: [{meal, items: [{emoji, name, n, sign}]}]}. logged false = bare soil.
+function dietGarden(tasks, logs, month, today) {
+  var mealOf = {}, by = {}, out = [], n = daysInMonth_(month);
+  tasks.forEach(function (t) { var m = dietMealOf(t); if (m) mealOf[t.id] = m; });
+  logs.forEach(function (l) {
+    if (l.date.slice(0, 7) !== month || !mealOf[l.taskId] || !String(l.note || '').trim()) return;
+    (by[l.date] = by[l.date] || {})[mealOf[l.taskId]] = l.note;
+  });
+  for (var i = 1; i <= n; i++) {
+    var d = month + '-' + (i < 10 ? '0' : '') + i, notes = by[d];
+    var day = { date: d, future: d > today, logged: !!notes, good: 0, bad: 0, net: 0, plant: null, meals: [] };
+    if (notes) {
+      DIET_MEALS.forEach(function (meal) {
+        if (notes[meal] === undefined) return;
+        var c = dietCounts(notes[meal]), items = [];
+        DIET_POS.concat(DIET_INFO, DIET_NEG).forEach(function (e) {
+          if (c[e]) items.push({ emoji: e, name: DIET_NAME[e], n: c[e], sign: DIET_POS.indexOf(e) >= 0 ? 1 : DIET_NEG.indexOf(e) >= 0 ? -1 : 0 });
+        });
+        day.good += dietSum_(c, DIET_POS); day.bad += dietSum_(c, DIET_NEG);
+        day.meals.push({ meal: meal, items: items });
+      });
+      day.net = day.good - day.bad;
+      day.plant = dietPlant(day.net);
+    }
+    out.push(day);
+  }
+  return out;
+}
+
+// The rope: both teams (largest first) and where the flag stands. flag 0 = the bad side won outright, 50 = even, 100 = the good side.
+// A lead of half of all ticks already pulls it to the end, so an ordinary month still shows a clear lean.
+function dietTug(totals) {
+  function team(list) {
+    return list.map(function (e) { return { emoji: e, name: DIET_NAME[e], n: totals[e] || 0 }; }).filter(function (x) { return x.n > 0; })
+      .sort(function (a, b) { return b.n - a.n; });
+  }
+  var good = dietSum_(totals, DIET_POS), bad = dietSum_(totals, DIET_NEG), all = good + bad;
+  return { good: good, bad: bad, lead: good - bad, goodTeam: team(DIET_POS), badTeam: team(DIET_NEG), flag: all ? Math.round(dietClamp_(0, 100, 50 + (good - bad) / all * 100)) : 50 };
+}
+
+// The first month that has a meal record, so the arrows know where to stop ('' = none yet).
+function dietFirstMonth(tasks, logs) {
+  var ids = {}, first = '';
+  tasks.forEach(function (t) { if (dietMealOf(t)) ids[t.id] = true; });
+  logs.forEach(function (l) { if (ids[l.taskId] && String(l.note || '').trim() && (!first || l.date < first)) first = l.date; });
+  return first.slice(0, 7);
 }
 
 // 日記習慣: how many days the 寫日記 task was missed or only filled in late, a minimum length for an entry, and the "you already

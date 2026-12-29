@@ -2,7 +2,7 @@
 // The shell is answered from the cache without waiting for the network. A new version arrives as a whole: build.py writes a
 // hash of the shell files into CACHE, so any change makes a new sw.js, the browser installs it in the background, and
 // app.js switches over (see "new version" there). Never edit CACHE by hand.
-var CACHE = 'habit-shell-2abf28d26382';
+var CACHE = 'habit-shell-ab4aead19a6c';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'map.js', 'map/maps.json', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 function shellUrl(u) { return new URL(u, self.registration.scope).href; }

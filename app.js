@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v53';
+  var VERSION = '2026-12-29 v54';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -65,12 +65,11 @@
       else if (k === 'value') el.value = v;
       else el.setAttribute(k, v === true ? '' : v);
     }
-    for (var i = 2; i < arguments.length; i++) {
-      var c = arguments[i];
-      if (c === null || c === undefined || c === false) continue;
-      if (Array.isArray(c)) c.forEach(function (x) { if (x) el.appendChild(typeof x === 'string' ? document.createTextNode(x) : x); });
-      else el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+    function put(c) {   // a node, a text, or a list of them (lists may be nested)
+      if (Array.isArray(c)) c.forEach(function (x) { if (x) put(x); });
+      else if (c !== null && c !== undefined && c !== false) el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
     }
+    for (var i = 2; i < arguments.length; i++) put(arguments[i]);
     return el;
   }
 
@@ -1435,123 +1434,235 @@
     return out;
   }
 
-  function trendCard(icon, title, summary, pts, o) {
-    var card = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), title));
-    if (summary) card.appendChild(h('div', { class: 'muted' }, summary));
-    if (pts && pts.length) card.appendChild(sparkline(pts, o));
-    return card;
-  }
-
   // 手機使用時間：手機「健康同步」App 從系統的使用情況存取（和數位健康與家長監護同一份資料）每小時傳來
-  function screenCard(t0) {
-    var rows = dget('screen').slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
-    var card = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '📱'), '手機使用時間'));
-    if (!rows.length) { card.appendChild(h('div', { class: 'muted' }, '還沒有資料。到手機「健康同步」App 按「5. 授權手機使用時間」，開啟「使用情況存取」後再同步一次。')); return card; }
+  function screenBlock(t0) {
+    var rows = dget('screen').slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; }), body = [];
+    if (!rows.length) return { body: h('div', { class: 'muted' }, '還沒有資料。到手機「健康同步」App 按「5. 授權手機使用時間」，開啟「使用情況存取」後再同步一次。') };
     var pts = rows.filter(function (r) { return r.date > addDays(t0, -28) && r.date <= t0 && r.minutes > 0; }).map(function (r) { return { date: r.date, value: r.minutes }; });
     var last7 = pts.filter(function (p) { return p.date > addDays(t0, -7); }), avg = mean_(last7.map(function (p) { return p.value; }));
     var tod = rows.filter(function (r) { return r.date === t0; })[0];
     function hm(m) { return Math.floor(m / 60) + ' 小時 ' + (Math.round(m) % 60) + ' 分'; }
-    card.appendChild(h('div', { class: 'stat' },
+    body.push(h('div', { class: 'stat' },
       tod ? h('span', null, '今天 ', h('b', null, hm(tod.minutes))) : null,
       avg !== null ? h('span', null, '近 7 天平均 ', h('b', null, hm(avg))) : null,
       tod && tod.unlocks ? h('span', { class: 'muted' }, '解鎖 ' + tod.unlocks + ' 次') : null));
     var ref = tod || rows[rows.length - 1];
-    if (ref && ref.top) card.appendChild(h('div', { class: 'muted' }, (ref.date === t0 ? '今天' : ref.date.slice(5)) + ' 用最多：' + ref.top));
-    if (pts.length) { card.appendChild(h('div', { class: 'muted', style: 'margin-top:8px' }, '每日使用時間（近 28 天）')); card.appendChild(sparkline(pts, { invert: true, fmt: hm, label: '手機使用時間趨勢' })); }
-    return card;
+    if (ref && ref.top) body.push(h('div', { class: 'muted' }, (ref.date === t0 ? '今天' : ref.date.slice(5)) + ' 用最多：' + ref.top));
+    if (pts.length) body.push(h('div', { class: 'muted', style: 'margin-top:8px' }, '每日使用時間（近 28 天）'), sparkline(pts, { invert: true, fmt: hm, label: '手機使用時間趨勢' }));
+    return { tag: avg !== null ? '平均 ' + hm(avg) : '', body: body };
+  }
+
+  // ---- 健康頁 ----
+  // Each block: key -> {icon, title, make(t0) -> {tag, body} or null when it has nothing to show}. Order, hidden blocks and folding are kept on this phone.
+  var HEALTH_BLOCKS = [
+    { key: 'note', icon: '💬', title: '今日健康小語', make: noteBlock },
+    { key: 'sleep', icon: '😴', title: '睡眠', make: sleepBlock },
+    { key: 'tier', icon: '🎚️', title: '三檔任務', make: tierBlock },
+    { key: 'rhr', icon: '❤️', title: '靜止心率', make: rhrBlock },
+    { key: 'steps', icon: '👟', title: '步數', make: stepsBlock },
+    { key: 'screen', icon: '📱', title: '手機使用時間', make: screenBlock },
+    { key: 'body', icon: '⚖️', title: '體重與體脂', make: bodyBlock },
+    { key: 'diet', icon: '🍽️', title: '飲食', make: dietBlock },
+    { key: 'checkin', icon: '📝', title: '自評', make: checkinBlock }
+  ];
+  var healthFold = LS.get('habit.healthFold', {});
+
+  function healthOrder() { return healthLayout(LS.get('habit.healthLayout', null), HEALTH_BLOCKS.map(function (b) { return b.key; })); }
+  function saveHealthOrder(list) {
+    var hidden = {};
+    list.forEach(function (x) { if (!x.show) hidden[x.key] = 1; });
+    LS.set('habit.healthLayout', { order: list.map(function (x) { return x.key; }), hidden: hidden });
+    render();
   }
 
   function renderHealth() {
-    var t0 = today(), hs = dget('health'), nodes = [h('h1', null, '健康趨勢')];
-    if (!hs.length) nodes.push(h('p', { class: 'muted' }, '還沒有健康資料。手機的「健康同步」App 會把睡眠、步數、心率、體重傳到試算表「健康」分頁。'));
+    var t0 = today(), by = {}, list = healthOrder(), hiddenN = list.filter(function (x) { return !x.show; }).length;
+    HEALTH_BLOCKS.forEach(function (b) { by[b.key] = b; });
+    var nodes = [h('div', { class: 'row', style: 'margin-bottom:8px' }, h('h1', { class: 'grow', style: 'margin:0' }, '健康趨勢'),
+      h('button', { class: 'btn small' + (state.healthEdit ? ' primary' : ''), 'aria-expanded': String(!!state.healthEdit), onclick: function () { state.healthEdit = !state.healthEdit; render(); } }, state.healthEdit ? '完成' : '⚙ 調整區塊'))];
+    if (state.healthEdit) nodes.push(healthEditCard(list, by));
+    if (!dget('health').length) nodes.push(h('p', { class: 'muted' }, '還沒有健康資料。手機的「健康同步」App 會把睡眠、步數、心率、體重傳到試算表「健康」分頁。'));
+    list.forEach(function (x) {
+      if (!x.show) return;
+      var b = by[x.key], r = b.make(t0);
+      if (!r) return;
+      nodes.push(h('details', { class: 'card ef-fold hb-' + b.key, open: !healthFold[b.key], ontoggle: function (ev) {
+        if (ev.target !== ev.currentTarget) return;
+        if (ev.target.open) delete healthFold[b.key]; else healthFold[b.key] = 1;
+        LS.set('habit.healthFold', healthFold);
+      } }, h('summary', null, h('span', { class: 'name' }, ico(b.icon), b.title), r.tag ? h('span', { class: 'ef-tag muted' }, r.tag) : null), r.body));
+    });
+    if (hiddenN === list.length) nodes.push(h('p', { class: 'muted' }, '所有區塊都隱藏了，按右上角「⚙ 調整區塊」打開。'));
+    return nodes;
+  }
 
-    var sl = sleepSummary(hs, t0);
-    var sleepCard = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '😴'), '睡眠（近 7 天）'));
-    if (!sl.n) sleepCard.appendChild(h('div', { class: 'muted' }, '近 7 天沒有睡眠資料。'));
+  function healthEditCard(list, by) {
+    var keys = list.map(function (x) { return x.key; }), show = {};
+    list.forEach(function (x) { show[x.key] = x.show; });
+    function save(order) { saveHealthOrder(order.map(function (k) { return { key: k, show: show[k] }; })); }
+    return h('div', { class: 'card hb-edit' },
+      h('div', { class: 'muted' }, '↑↓ 調整順序，勾選的才會顯示。只記在這支手機。'),
+      keys.map(function (k, i) {
+        var t = by[k].title;
+        return h('div', { class: 'row hb-row' + (show[k] ? '' : ' off') },
+          h('label', { class: 'grow row' }, h('input', { type: 'checkbox', checked: show[k], onchange: function (ev) { show[k] = ev.target.checked; save(keys); } }), ico(by[k].icon), h('span', null, t)),
+          h('button', { class: 'btn small', 'aria-label': t + ' 往上移', disabled: i === 0, onclick: function () { save(moveInList(keys, k, -1)); } }, '↑'),
+          h('button', { class: 'btn small', 'aria-label': t + ' 往下移', disabled: i === keys.length - 1, onclick: function () { save(moveInList(keys, k, 1)); } }, '↓'));
+      }),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'btn small', onclick: function () { keys.forEach(function (k) { healthFold[k] = 1; }); LS.set('habit.healthFold', healthFold); render(); } }, '全部收合'),
+        h('button', { class: 'btn small', onclick: function () { healthFold = {}; LS.set('habit.healthFold', healthFold); render(); } }, '全部展開'),
+        h('button', { class: 'btn small', onclick: function () { LS.set('habit.healthLayout', null); render(); } }, '恢復預設')));
+  }
+
+  function noteBlock(t0) {
+    var lines = healthNote({ health: dget('health'), workouts: dget('workouts'), train: trainRowsAll(), tasks: state.data.tasks, logs: state.data.logs, zone: zoneForPlan() }, t0);
+    if (!lines.length) return { body: h('div', { class: 'muted' }, '資料還不夠。記錄幾天睡眠、運動或飲食後，這裡每天會給你幾句話。') };
+    var LABEL = { praise: '稱讚', advice: '建議', cheer: '鼓勵' };
+    return { tag: md(t0), body: [
+      lines.map(function (l) { return h('div', { class: 'hn hn-' + l.kind }, h('span', { class: 'hn-k' }, LABEL[l.kind]), h('span', { class: 'grow' }, l.icon + ' ' + l.text)); }),
+      h('div', { class: 'muted axnote' }, '依你的睡眠、心率、運動、飲食紀錄，用固定規則產生，和你自己平常比較。是生活參考，不是醫療建議。')] };
+  }
+
+  function sleepBlock(t0) {
+    var hs = dget('health'), sl = sleepSummary(hs, t0), body = [];
+    if (!sl.n) body.push(h('div', { class: 'muted' }, '近 7 天沒有睡眠資料。'));
     else {
-      sleepCard.appendChild(h('div', { class: 'stat' },
-        h('span', null, '平均 ', h('b', null, hoursText(sl.sleepMin)), ' 小時'),
+      body.push(h('div', { class: 'stat' },
+        h('span', null, '近 7 天平均 ', h('b', null, hoursText(sl.sleepMin)), ' 小時'),
         h('span', null, '入睡 ', h('b', null, fmtClock_(sl.bed))),
         h('span', null, '起床 ', h('b', null, fmtClock_(sl.wake)))));
-      sleepCard.appendChild(h('div', { class: 'muted' }, (sl.bedSd !== null ? '入睡時間前後差約 ' + Math.round(sl.bedSd) + ' 分鐘' : '') + (sl.deepMin ? '・深眠平均 ' + Math.round(sl.deepMin) + ' 分' : '')));
-      if (sl.alert) sleepCard.appendChild(h('div', { class: 'alert' }, '⚠️ 近 7 天平均入睡，比前兩週晚了 ' + Math.round(sl.drift) + ' 分鐘。睡眠影響恢復、荷爾蒙和皮膚，今晚試著提早 15 分鐘上床。'));
-      else if (sl.drift !== null && sl.drift <= -20) sleepCard.appendChild(h('div', { class: 'good' }, '👍 近 7 天平均入睡，比前兩週早了 ' + Math.round(-sl.drift) + ' 分鐘。'));
+      body.push(h('div', { class: 'muted' }, (sl.bedSd !== null ? '入睡時間前後差約 ' + Math.round(sl.bedSd) + ' 分鐘' : '') + (sl.deepMin ? '・深眠平均 ' + Math.round(sl.deepMin) + ' 分' : '')));
+      if (sl.alert) body.push(h('div', { class: 'alert' }, '⚠️ 近 7 天平均入睡，比前兩週晚了 ' + Math.round(sl.drift) + ' 分鐘。睡眠影響恢復、荷爾蒙和皮膚，今晚試著提早 15 分鐘上床。'));
+      else if (sl.drift !== null && sl.drift <= -20) body.push(h('div', { class: 'good' }, '👍 近 7 天平均入睡，比前兩週早了 ' + Math.round(-sl.drift) + ' 分鐘。'));
     }
     var bedPts = healthSeries(hs, t0, 28, 'bedLine'), durPts = healthSeries(hs, t0, 28, 'sleepMin');
-    if (bedPts.length) { sleepCard.appendChild(h('div', { class: 'muted', style: 'margin-top:8px' }, '入睡時間（近 28 天，越高越早）')); sleepCard.appendChild(sparkline(bedPts, { invert: true, fmt: fmtClock_, label: '入睡時間趨勢' })); }
-    if (durPts.length) { sleepCard.appendChild(h('div', { class: 'muted', style: 'margin-top:8px' }, '睡眠時數（近 28 天）')); sleepCard.appendChild(sparkline(durPts, { fmt: function (v) { return hoursText(v) + ' 小時'; }, label: '睡眠時數趨勢' })); }
-    nodes.push(sleepCard);
+    if (bedPts.length) body.push(h('div', { class: 'muted', style: 'margin-top:8px' }, '入睡時間（近 28 天，越高越早）'), sparkline(bedPts, { invert: true, fmt: fmtClock_, label: '入睡時間趨勢' }));
+    if (durPts.length) body.push(h('div', { class: 'muted', style: 'margin-top:8px' }, '睡眠時數（近 28 天）'), sparkline(durPts, { fmt: function (v) { return hoursText(v) + ' 小時'; }, label: '睡眠時數趨勢' }));
+    return { tag: sl.n ? hoursText(sl.sleepMin) + ' 小時' : '', body: body };
+  }
 
+  function tierBlock() {
     var tl = tierLines(28);
-    if (tl.length) nodes.push(h('div', { class: 'card' }, h('div', { class: 'name' }, '三檔任務（近 28 天）'), tl, h('div', { class: 'muted' }, '三檔都算完成；看「進階」和「標準」有沒有變多。')));
+    return tl.length ? { tag: '近 28 天', body: [tl, h('div', { class: 'muted' }, '三檔都算完成；看「進階」和「標準」有沒有變多。')] } : null;
+  }
 
-    var rhrPts = healthSeries(hs, t0, 28, 'rhr'), stepPts = healthSeries(hs, t0, 28, 'steps');
-    var rhrAvg = mean_(rhrPts.slice(-7).map(function (p) { return p.value; })), stepAvg = mean_(stepPts.slice(-7).map(function (p) { return p.value; }));
-    nodes.push(trendCard('❤️', '靜止心率', rhrAvg !== null ? '近 7 天平均 ' + Math.round(rhrAvg) + ' bpm（越低通常代表心肺越好、恢復越好）' : '還沒有心率資料', rhrPts, { invert: true, fmt: function (v) { return v + ' bpm'; }, label: '靜止心率趨勢' }));
-    nodes.push(trendCard('👟', '步數', stepAvg !== null ? '近 7 天平均 ' + Math.round(stepAvg) + ' 步' : '還沒有步數資料', stepPts, { fmt: function (v) { return Math.round(v) + ' 步'; }, label: '步數趨勢' }));
+  function trendBlock(field, o, tag, summary, empty) {
+    var pts = healthSeries(dget('health'), today(), 28, field), avg = mean_(pts.slice(-7).map(function (p) { return p.value; }));
+    return { tag: avg !== null ? tag(avg) : '', body: [h('div', { class: 'muted' }, avg !== null ? summary(avg) : empty), pts.length ? sparkline(pts, o) : null] };
+  }
+  function rhrBlock() {
+    return trendBlock('rhr', { invert: true, fmt: function (v) { return v + ' bpm'; }, label: '靜止心率趨勢' }, function (a) { return Math.round(a) + ' bpm'; },
+      function (a) { return '近 7 天平均 ' + Math.round(a) + ' bpm（越低通常代表心肺越好、恢復越好）'; }, '還沒有心率資料');
+  }
+  function stepsBlock() {
+    return trendBlock('steps', { fmt: function (v) { return Math.round(v) + ' 步'; }, label: '步數趨勢' }, function (a) { return Math.round(a) + ' 步'; },
+      function (a) { return '近 7 天平均 ' + Math.round(a) + ' 步'; }, '還沒有步數資料');
+  }
 
-    nodes.push(screenCard(t0));
-
-    var wPts = healthSeries(hs, t0, 90, 'weight'), fPts = healthSeries(hs, t0, 90, 'bodyFat');
-    if (wPts.length || fPts.length) {
-      var wCard = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '⚖️'), '體重與體脂（近 90 天）'));
-      if (wPts.length) {
-        var wl = wPts[wPts.length - 1], wf = wPts[0];
-        wCard.appendChild(h('div', { class: 'stat' }, h('span', null, '體重 ', h('b', null, num1(wl.value)), ' kg'), wPts.length > 1 ? h('span', { class: 'muted' }, (wl.value - wf.value >= 0 ? '+' : '') + num1(wl.value - wf.value) + ' kg（自 ' + wf.date.slice(5) + '）') : null));
-        wCard.appendChild(sparkline(wPts, { fmt: function (v) { return num1(v) + ' kg'; }, label: '體重趨勢' }));
-      }
-      if (fPts.length) {
-        var fl = fPts[fPts.length - 1], ff = fPts[0];
-        wCard.appendChild(h('div', { class: 'stat', style: 'margin-top:8px' }, h('span', null, '體脂 ', h('b', null, num1(fl.value)), ' %'), fPts.length > 1 ? h('span', { class: 'muted' }, (fl.value - ff.value >= 0 ? '+' : '') + num1(fl.value - ff.value) + ' %（自 ' + ff.date.slice(5) + '）') : null));
-        wCard.appendChild(sparkline(fPts, { fmt: function (v) { return num1(v) + ' %'; }, label: '體脂趨勢' }));
-      }
-      nodes.push(wCard);
-    } else {
-      nodes.push(h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '⚖️'), '體重與體脂'), h('div', { class: 'muted' }, '還沒有資料。FitDays 要開啟「寫入 Health Connect」，站上體脂計量一次，再到「健康同步」App 按「補抓近 30 天」。')));
+  function bodyBlock(t0) {
+    var hs = dget('health'), wPts = healthSeries(hs, t0, 90, 'weight'), fPts = healthSeries(hs, t0, 90, 'bodyFat'), body = [], tag = [];
+    if (!wPts.length && !fPts.length) return { body: h('div', { class: 'muted' }, '還沒有資料。FitDays 要開啟「寫入 Health Connect」，站上體脂計量一次，再到「健康同步」App 按「補抓近 30 天」。') };
+    function part(pts, name, unit, label) {
+      if (!pts.length) return;
+      var l = pts[pts.length - 1], f = pts[0];
+      tag.push(num1(l.value) + ' ' + unit);
+      body.push(h('div', { class: 'stat', style: 'margin-top:8px' }, h('span', null, name + ' ', h('b', null, num1(l.value)), ' ' + unit), pts.length > 1 ? h('span', { class: 'muted' }, (l.value - f.value >= 0 ? '+' : '') + num1(l.value - f.value) + ' ' + unit + '（自 ' + f.date.slice(5) + '）') : null),
+        sparkline(pts, { fmt: function (v) { return num1(v) + ' ' + unit; }, label: label }));
     }
+    body.push(h('div', { class: 'muted' }, '近 90 天'));
+    part(wPts, '體重', 'kg', '體重趨勢'); part(fPts, '體脂', '%', '體脂趨勢');
+    return { tag: tag.join('・'), body: body };
+  }
 
-    var cs = checkinSummary(dget('checkins'), t0, 7), cp = checkinSummary(dget('checkins'), addDays(t0, -7), 7);
-    var cCard = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '📝'), '自評（近 7 天，共 ' + cs.n + ' 天有記）'));
-    if (!cs.n) cCard.appendChild(h('div', { class: 'muted' }, '到「今日」頁最下面的「今日自評」記一下，10 秒就好。'));
+  function checkinBlock(t0) {
+    var cs = checkinSummary(dget('checkins'), t0, 7), cp = checkinSummary(dget('checkins'), addDays(t0, -7), 7), body = [];
+    if (!cs.n) body.push(h('div', { class: 'muted' }, '到「今日」頁最下面的「今日自評」記一下，10 秒就好。'));
     else {
       CHECKIN_METRICS.forEach(function (m) {
         var v = cs.avg[m.key], pv = cp.avg[m.key];
         var trend = v !== null && pv !== null ? (v - pv > 0.3 ? (m.worseHigh ? '　⚠️ 比前 7 天高' : '　▲') : v - pv < -0.3 ? (m.worseHigh ? '　▲ 比前 7 天低' : '　▼') : '') : '';
-        cCard.appendChild(bar(m.label, v !== null ? v.toFixed(1) + ' / 5' + trend : '—', v === null ? 0 : v / 5));
+        body.push(bar(m.label, v !== null ? v.toFixed(1) + ' / 5' + trend : '—', v === null ? 0 : v / 5));
       });
-      Object.keys(cs.extra).forEach(function (k) { cCard.appendChild(bar(k, cs.extra[k].toFixed(1) + ' / 5', cs.extra[k] / 5)); });
-      var fl2 = CHECKIN_FLAGS.filter(function (f) { return cs.flags[f.name]; }).map(function (f) { return f.name + ' ' + cs.flags[f.name] + ' 天'; });
-      if (fl2.length) cCard.appendChild(h('div', { class: 'muted' }, fl2.join('・')));
+      Object.keys(cs.extra).forEach(function (k) { body.push(bar(k, cs.extra[k].toFixed(1) + ' / 5', cs.extra[k] / 5)); });
+      var fl = CHECKIN_FLAGS.filter(function (f) { return cs.flags[f.name]; }).map(function (f) { return f.name + ' ' + cs.flags[f.name] + ' 天'; });
+      if (fl.length) body.push(h('div', { class: 'muted' }, fl.join('・')));
     }
-    nodes.push(dietMonthCard());
-    nodes.push(cCard);
-    return nodes;
+    return { tag: '近 7 天記 ' + cs.n + ' 天', body: body };
   }
 
-  // 本月飲食一覽（健康頁）: positives, negatives, vs last month, and advice. Pure maths lives in diet.js (dietReview).
-  function dietMonthCard() {
-    var t0 = today(), c = ctx();
-    var card = h('div', { class: 'card' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '🍽️'), '本月飲食（' + monthKey(t0) + '）'));
-    if (!c.tasks.some(function (t) { return dietMealOf(t); })) {
-      card.appendChild(h('div', { class: 'muted' }, '還沒有「早餐飲食」等任務。到任務頁新增後，每餐記錄就會在這裡統計。'));
-      return card;
-    }
-    var r = dietReview(c.tasks, c.logs, monthKey(t0), t0);
+  // 飲食: a month at a time. The rope (good ticks against bad ticks), the garden (one plant per day), the advice, and the old bars under 看明細.
+  // Pure maths lives in diet.js (dietReview, dietGarden, dietTug).
+  function dietBlock(t0) {
+    var c = ctx(), nowM = monthKey(t0);
+    if (!c.tasks.some(function (t) { return dietMealOf(t); })) return { body: h('div', { class: 'muted' }, '還沒有「早餐飲食」等任務。到任務頁新增後，每餐記錄就會在這裡統計。') };
+    var firstM = dietFirstMonth(c.tasks, c.logs) || nowM, m = state.dietMonth || nowM;
+    if (m > nowM) m = nowM;
+    if (m < firstM) m = firstM;
+    var isNow = m === nowM, r = dietReview(c.tasks, c.logs, m, t0), body = [];
+    function word(s) { return isNow ? s : s.replace(/本月/g, '這個月').replace(/上月/g, '前一個月'); }
+    function go(step) { return function () { state.dietMonth = monthKey(addDays(m + '-01', step < 0 ? -1 : 31)); state.dietDay = null; render(); }; }
+    body.push(h('div', { class: 'row diet-nav' },
+      h('button', { class: 'btn small', 'aria-label': '前一個月', disabled: m <= firstM, onclick: go(-1) }, '‹'),
+      h('b', { class: 'grow' }, m + (isNow ? '（本月）' : '')),
+      h('button', { class: 'btn small', 'aria-label': '後一個月', disabled: isNow, onclick: go(1) }, '›')));
     if (r.cur.days) {
-      var cmp = r.prev.days ? '（上月 ' + r.prev.score100 + '）' : '';
-      card.appendChild(h('div', { class: 'stat' }, h('span', null, '飲食分 ', h('b', null, r.cur.score100), cmp), h('span', { class: 'muted' }, '記了 ' + r.cur.days + ' 天・日均 ' + r.cur.avgDaily + ' / 16')));
-      [['👍 正向（越多越好）', true], ['👎 負向（越少越好）', false]].forEach(function (g) {
-        card.appendChild(h('div', { class: 'muted', style: 'margin-top:10px' }, g[0]));
-        r.items.filter(function (it) { return it.good === g[1]; }).forEach(function (it) {
-          var vs = it.prevRate === null ? '' : '　上月 ' + Math.round(it.prevRate * 100) + '%';
-          card.appendChild(bar(it.emoji + ' ' + it.name, it.days + ' 天（' + Math.round(it.rate * 100) + '%）・共 ' + it.total + ' 次' + vs, it.rate, g[1] ? '健康' : '情緒'));
-        });
-      });
+      body.push(h('div', { class: 'stat' }, h('span', null, '飲食分 ', h('b', null, r.cur.score100), r.prev.days ? word('（上月 ' + r.prev.score100 + '）') : ''), h('span', { class: 'muted' }, '記了 ' + r.cur.days + ' 天')));
+      body.push(tugNode(dietTug(r.cur.totals)));
+      body.push(gardenNode(dietGarden(c.tasks, c.logs, m, t0), t0));
     }
-    card.appendChild(h('div', { class: 'name', style: 'margin-top:12px' }, '建議'));
-    r.advice.forEach(function (a) { card.appendChild(h('div', { class: 'muted', style: 'margin-top:4px' }, a)); });
-    card.appendChild(h('div', { class: 'muted', style: 'margin-top:8px' }, '比例＝出現的天數 ÷ 有記錄的天數。建議依比例自動產生，是生活參考，不是醫療建議。'));
-    return card;
+    body.push(h('div', { class: 'name', style: 'margin-top:12px' }, '建議'));
+    r.advice.forEach(function (a) { body.push(h('div', { class: 'muted', style: 'margin-top:4px' }, word(a))); });
+    if (r.cur.days) body.push(h('details', { class: 'diet-more', open: !!state.dietMore, ontoggle: function (ev) { state.dietMore = ev.target.open; } }, h('summary', null, '看明細'),
+      [['👍 加分（越多越好）', true], ['👎 扣分（越少越好）', false]].map(function (g) {
+        return [h('div', { class: 'muted', style: 'margin-top:10px' }, g[0]), r.items.filter(function (it) { return it.good === g[1]; }).map(function (it) {
+          var vs = it.prevRate === null ? '' : word('　上月 ') + Math.round(it.prevRate * 100) + '%';
+          return bar(it.emoji + ' ' + it.name, it.days + ' 天（' + Math.round(it.rate * 100) + '%）・共 ' + it.total + ' 次' + vs, it.rate, g[1] ? '健康' : '情緒');
+        })];
+      }),
+      h('div', { class: 'muted', style: 'margin-top:8px' }, '比例＝出現的天數 ÷ 有記錄的天數。🍖 蛋白只記錄、不計分。飲食分日均 ' + r.cur.avgDaily + ' / 16，每餐有上下限，所以和拔河的次數不會完全一致。建議依比例自動產生，是生活參考，不是醫療建議。')));
+    return { tag: r.cur.days ? m.slice(5) + ' 月 ' + r.cur.score100 + ' 分' : '', body: body };
+  }
+
+  function tugNode(t) {
+    function team(list) { return list.length ? list.map(function (x) { return h('span', { title: x.name }, x.emoji + x.n); }) : h('span', { class: 'muted' }, '沒有'); }
+    var win = t.lead > 0 ? 'good' : t.lead < 0 ? 'bad' : 'even', w = Math.abs(t.flag - 50);
+    var say = t.lead > 0 ? '🎉 加分隊領先 ' + t.lead + ' 次。' : t.lead < 0 ? '扣分隊領先 ' + -t.lead + ' 次。' : '兩隊平手。';
+    if (t.badTeam.length) say += '扣分主力是' + t.badTeam[0].name + '（' + t.badTeam[0].n + ' 次）' + (t.goodTeam.length ? '，' : '。');
+    if (t.goodTeam.length) say += '最大功臣是' + t.goodTeam[0].name + '（' + t.goodTeam[0].n + ' 次）。';
+    return h('div', { class: 'tug ' + win },
+      h('div', { class: 'row tug-head' }, h('span', { class: 'tug-b' }, '扣分 ', h('b', null, t.bad)), h('span', { class: 'grow' }), h('span', { class: 'tug-g' }, '加分 ', h('b', null, t.good))),
+      h('div', { class: 'tug-rope', role: 'img', 'aria-label': '扣分 ' + t.bad + ' 次，加分 ' + t.good + ' 次' },
+        h('i', { class: 'tug-pull', style: 'left:' + Math.min(t.flag, 50) + '%;width:' + w + '%' }), h('i', { class: 'tug-mid' }), h('span', { class: 'tug-flag', style: 'left:' + Math.max(4, Math.min(96, t.flag)) + '%' }, '🚩')),
+      h('div', { class: 'row tug-teams' }, h('span', { class: 'tug-team' }, team(t.badTeam)), h('span', { class: 'tug-team r' }, team(t.goodTeam))),
+      h('div', { class: 'tug-say' }, say));
+  }
+
+  function gardenNode(days, t0) {
+    var lead = weekdayOf(days[0].date) - 1, cells = [], n = { '2': 0, '1': 0, '0': 0, '-1': 0, '-2': 0 }, sel = null, i;
+    for (i = 0; i < lead; i++) cells.push(h('span', { class: 'gd-pad' }));
+    days.forEach(function (d) {
+      var on = state.dietDay === d.date && d.logged, p = d.plant;
+      if (on) sel = d;
+      if (p) n[p.level]++;
+      cells.push(h('button', { type: 'button', class: 'gd' + (p ? ' g' + (p.level < 0 ? 'm' + -p.level : p.level) : d.future ? ' future' : ' soil') + (on ? ' sel' : '') + (d.date === t0 ? ' now' : ''), disabled: !d.logged, 'aria-pressed': String(on),
+        'aria-label': md(d.date) + (p ? ' ' + p.name + '，加分 ' + d.good + ' 扣分 ' + d.bad : ' 沒有記錄'), onclick: function () { state.dietDay = on ? null : d.date; render(); } },
+        h('small', null, String(Number(d.date.slice(8)))), h('span', { 'aria-hidden': 'true' }, p ? p.emoji : '')));
+    });
+    function signed(x) { return x > 0 ? '+' + x : x < 0 ? '−' + -x : '0'; }
+    return h('div', { class: 'garden' },
+      h('div', { class: 'gd-grid gd-wd', 'aria-hidden': 'true' }, WEEKDAY_NAMES.map(function (w) { return h('span', null, w); })),
+      h('div', { class: 'gd-grid' }, cells),
+      sel ? h('div', { class: 'gd-day' }, h('b', null, md(sel.date) + ' ' + sel.plant.emoji + ' ' + signed(sel.net)),
+        sel.meals.map(function (x) {
+          return h('div', { class: 'row' }, h('span', { class: 'muted gd-meal' }, x.meal), h('span', { class: 'grow' }, x.items.length ? x.items.map(function (it) {
+            return h('span', { class: 'gd-it ' + (it.sign > 0 ? 'p' : it.sign < 0 ? 'm' : '') }, it.emoji + it.name + (it.n > 1 ? '×' + it.n : '') + (it.sign ? ' ' + signed(it.sign * it.n) : ''));
+          }) : h('span', { class: 'muted' }, '普通')));
+        })) : h('div', { class: 'muted gd-hint' }, '點一天看那天吃了什麼'),
+      h('div', { class: 'gd-legend' }, [[2, '+2↑'], [1, '+1'], [0, '0'], [-1, '−1'], [-2, '−2↓']].map(function (x) {
+        return h('span', { class: 'gd-key g' + (x[0] < 0 ? 'm' + -x[0] : x[0]) }, dietPlant(x[0]).emoji, h('small', null, x[1]), h('b', null, n[x[0]] + ' 天'));
+      })),
+      h('div', { class: 'muted axnote' }, '每天的植物＝加分次數減扣分次數。'));
   }
 
   // ---- 每日自評 ----

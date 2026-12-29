@@ -1428,13 +1428,13 @@ function healthNote(data, today) {
   else if (steps > 0 && steps < 4000) add(bad, 1, 'step', '👟', '昨天只走了 ' + Math.round(steps) + ' 步，今天每坐一小時起來走一走。');
 
   // 飲食
-  function eat(a, b) { return dietPeriod(data.tasks || [], data.logs || [], a, b); }
+  function eat(a, b) { return dietWithMoves(data.tasks || [], data.logs || [], a, b); }
   var yd = eat(yes, yes), dw = eat(addDays(today, -7), yes), dp = eat(addDays(today, -14), addDays(today, -8));
-  function net(p) { return dietSum_(p.totals, DIET_POS) - dietSum_(p.totals, DIET_NEG); }
+  function net(p) { return dietSum_(p.totals, DIET_PLUS) - dietSum_(p.totals, DIET_NEG); }
   function worst(p) { return DIET_NEG.slice().sort(function (a, b) { return p.totals[b] - p.totals[a]; })[0]; }
   if (yd.days) {
     var n = net(yd), w = worst(yd);
-    if (n >= 1) add(good, n >= 2 ? 3 : 1, 'diet', '🍽️', '昨天飲食加分比扣分多 ' + n + ' 次，吃得' + (n >= 2 ? '很好。' : '不錯。'));
+    if (n >= 1) add(good, n >= 3 ? 3 : 1, 'diet', '🍽️', '昨天飲食' + (yd.totals[DIET_MOVE] ? '加飯前後運動，' : '') + '加分比扣分多 ' + n + ' 次，' + (n >= 3 ? '做得很好。' : '不錯。'));
     else if (n <= -2) add(bad, n <= -4 ? 3 : 2, 'diet', '🍽️', '昨天飲食扣分比加分多 ' + -n + ' 次，主要是' + DIET_NAME[w] + '。' + NOTE_DIET_TIP_[w] + '。');
   }
   if (dw.days >= 4) {
@@ -1987,12 +1987,40 @@ function dietReview(tasks, logs, month, today) {
 
 // ---- 飲食花園與拔河（健康頁）: how many good and bad ticks, per day and per month. Not capped, unlike the 飲食分 ----
 
+// 飯前／飯後運動 also counts as good here: +1 per meal at most, whether one or both were done, and only on days with a meal record. The 飲食分 (dietDay, dietPeriod) stays food only,
+// so the months keep comparing with each other.
+var DIET_MOVE = '🤸';
+var DIET_PLUS = DIET_POS.concat(DIET_MOVE);
+
+// '午餐飯前運動' -> {meal: '午餐', when: '飯前'}; a name without a meal gets meal '運動'; any other task -> null.
+function dietMoveOf(t) {
+  var name = String(t && t.name || ''), m = /飯前|飯後/.exec(name);
+  if (!m || isCounterTask(t)) return null;
+  return { meal: DIET_MEALS.filter(function (x) { return name.indexOf(x) >= 0; })[0] || '運動', when: m[0] };
+}
+
+// dietPeriod with the meal exercise added to totals.
+function dietWithMoves(tasks, logs, start, end) {
+  var out = dietPeriod(tasks, logs, start, end), food = {}, move = {}, seen = {};
+  tasks.forEach(function (t) { if (dietMealOf(t)) food[t.id] = true; else { var m = dietMoveOf(t); if (m) move[t.id] = m; } });
+  out.totals[DIET_MOVE] = 0;
+  var ate = {};
+  logs.forEach(function (l) { if (food[l.taskId] && String(l.note || '').trim()) ate[l.date] = true; });
+  logs.forEach(function (l) {
+    var m = move[l.taskId], k = m && l.date + '|' + m.meal;
+    if (!m || seen[k] || !ate[l.date] || l.date < start || l.date > end) return;
+    seen[k] = true; out.totals[DIET_MOVE]++;
+  });
+  return out;
+}
+
 function dietSum_(counts, list) { return list.reduce(function (s, e) { return s + (counts[e] || 0); }, 0); }
 
-// net = good ticks − bad ticks of a day -> the plant that grows on it. level: 2 best .. -2 worst.
+// net = good ticks (food and meal exercise) − bad ticks of a day -> the plant that grows on it. level: 2 best .. -2 worst.
+// Meal exercise adds up to 2 a day, so the top step asks for 3.
 function dietPlant(net) {
-  if (net >= 2) return { level: 2, emoji: '🌳', name: '大樹' };
-  if (net === 1) return { level: 1, emoji: '🌿', name: '長葉' };
+  if (net >= 3) return { level: 2, emoji: '🌳', name: '大樹' };
+  if (net >= 1) return { level: 1, emoji: '🌿', name: '長葉' };
   if (net === 0) return { level: 0, emoji: '🌱', name: '小苗' };
   if (net === -1) return { level: -1, emoji: '🍂', name: '落葉' };
   return { level: -2, emoji: '🥀', name: '枯萎' };
@@ -2000,23 +2028,29 @@ function dietPlant(net) {
 
 // Every day of month 'YYYY-MM': {date, future, logged, good, bad, net, plant, meals: [{meal, items: [{emoji, name, n, sign}]}]}. logged false = bare soil.
 function dietGarden(tasks, logs, month, today) {
-  var mealOf = {}, by = {}, out = [], n = daysInMonth_(month);
-  tasks.forEach(function (t) { var m = dietMealOf(t); if (m) mealOf[t.id] = m; });
+  var mealOf = {}, moveOf = {}, by = {}, moves = {}, out = [], n = daysInMonth_(month);
+  tasks.forEach(function (t) { var m = dietMealOf(t), v = m ? null : dietMoveOf(t); if (m) mealOf[t.id] = m; if (v) moveOf[t.id] = v; });
   logs.forEach(function (l) {
-    if (l.date.slice(0, 7) !== month || !mealOf[l.taskId] || !String(l.note || '').trim()) return;
+    if (l.date.slice(0, 7) !== month) return;
+    if (moveOf[l.taskId]) { (moves[l.date] = moves[l.date] || {})[l.taskId] = moveOf[l.taskId]; return; }
+    if (!mealOf[l.taskId] || !String(l.note || '').trim()) return;
     (by[l.date] = by[l.date] || {})[mealOf[l.taskId]] = l.note;
   });
   for (var i = 1; i <= n; i++) {
     var d = month + '-' + (i < 10 ? '0' : '') + i, notes = by[d];
     var day = { date: d, future: d > today, logged: !!notes, good: 0, bad: 0, net: 0, plant: null, meals: [] };
     if (notes) {
-      DIET_MEALS.forEach(function (meal) {
-        if (notes[meal] === undefined) return;
+      var mv = moves[d] || {}, mvList = Object.keys(mv).map(function (id) { return mv[id]; });
+      DIET_MEALS.concat('運動').forEach(function (meal) {
+        var mine = mvList.filter(function (v) { return v.meal === meal; });
+        if (notes[meal] === undefined && !mine.length) return;
         var c = dietCounts(notes[meal]), items = [];
         DIET_POS.concat(DIET_INFO, DIET_NEG).forEach(function (e) {
           if (c[e]) items.push({ emoji: e, name: DIET_NAME[e], n: c[e], sign: DIET_POS.indexOf(e) >= 0 ? 1 : DIET_NEG.indexOf(e) >= 0 ? -1 : 0 });
         });
-        day.good += dietSum_(c, DIET_POS); day.bad += dietSum_(c, DIET_NEG);
+        function did(when) { return mine.some(function (v) { return v.when === when; }); }
+        if (mine.length) items.push({ emoji: DIET_MOVE, name: did('飯前') && did('飯後') ? '飯前後運動' : mine[0].when + '運動', n: 1, sign: 1 });
+        day.good += dietSum_(c, DIET_POS) + (mine.length ? 1 : 0); day.bad += dietSum_(c, DIET_NEG);
         day.meals.push({ meal: meal, items: items });
       });
       day.net = day.good - day.bad;
@@ -2031,11 +2065,11 @@ function dietGarden(tasks, logs, month, today) {
 // A lead of half of all ticks already pulls it to the end, so an ordinary month still shows a clear lean.
 function dietTug(totals) {
   function team(list) {
-    return list.map(function (e) { return { emoji: e, name: DIET_NAME[e], n: totals[e] || 0 }; }).filter(function (x) { return x.n > 0; })
+    return list.map(function (e) { return { emoji: e, name: DIET_NAME[e] || '飯前後運動', n: totals[e] || 0 }; }).filter(function (x) { return x.n > 0; })
       .sort(function (a, b) { return b.n - a.n; });
   }
-  var good = dietSum_(totals, DIET_POS), bad = dietSum_(totals, DIET_NEG), all = good + bad;
-  return { good: good, bad: bad, lead: good - bad, goodTeam: team(DIET_POS), badTeam: team(DIET_NEG), flag: all ? Math.round(dietClamp_(0, 100, 50 + (good - bad) / all * 100)) : 50 };
+  var good = dietSum_(totals, DIET_PLUS), bad = dietSum_(totals, DIET_NEG), all = good + bad;
+  return { good: good, bad: bad, lead: good - bad, goodTeam: team(DIET_PLUS), badTeam: team(DIET_NEG), flag: all ? Math.round(dietClamp_(0, 100, 50 + (good - bad) / all * 100)) : 50 };
 }
 
 // The first month that has a meal record, so the arrows know where to stop ('' = none yet).

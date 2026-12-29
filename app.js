@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v54';
+  var VERSION = '2026-12-29 v55';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -1608,7 +1608,7 @@
       h('button', { class: 'btn small', 'aria-label': '後一個月', disabled: isNow, onclick: go(1) }, '›')));
     if (r.cur.days) {
       body.push(h('div', { class: 'stat' }, h('span', null, '飲食分 ', h('b', null, r.cur.score100), r.prev.days ? word('（上月 ' + r.prev.score100 + '）') : ''), h('span', { class: 'muted' }, '記了 ' + r.cur.days + ' 天')));
-      body.push(tugNode(dietTug(r.cur.totals)));
+      body.push(tugNode(dietTug(dietWithMoves(c.tasks, c.logs, m + '-01', isNow ? t0 : m + '-31').totals)));
       body.push(gardenNode(dietGarden(c.tasks, c.logs, m, t0), t0));
     }
     body.push(h('div', { class: 'name', style: 'margin-top:12px' }, '建議'));
@@ -1620,7 +1620,7 @@
           return bar(it.emoji + ' ' + it.name, it.days + ' 天（' + Math.round(it.rate * 100) + '%）・共 ' + it.total + ' 次' + vs, it.rate, g[1] ? '健康' : '情緒');
         })];
       }),
-      h('div', { class: 'muted', style: 'margin-top:8px' }, '比例＝出現的天數 ÷ 有記錄的天數。🍖 蛋白只記錄、不計分。飲食分日均 ' + r.cur.avgDaily + ' / 16，每餐有上下限，所以和拔河的次數不會完全一致。建議依比例自動產生，是生活參考，不是醫療建議。')));
+      h('div', { class: 'muted', style: 'margin-top:8px' }, '比例＝出現的天數 ÷ 有記錄的天數。🍖 蛋白只記錄、不計分。飲食分日均 ' + r.cur.avgDaily + ' / 16，只看食物、每餐有上下限，不含飯前後運動，所以和拔河的次數不同。建議依比例自動產生，是生活參考，不是醫療建議。')));
     return { tag: r.cur.days ? m.slice(5) + ' 月 ' + r.cur.score100 + ' 分' : '', body: body };
   }
 
@@ -1658,11 +1658,12 @@
           return h('div', { class: 'row' }, h('span', { class: 'muted gd-meal' }, x.meal), h('span', { class: 'grow' }, x.items.length ? x.items.map(function (it) {
             return h('span', { class: 'gd-it ' + (it.sign > 0 ? 'p' : it.sign < 0 ? 'm' : '') }, it.emoji + it.name + (it.n > 1 ? '×' + it.n : '') + (it.sign ? ' ' + signed(it.sign * it.n) : ''));
           }) : h('span', { class: 'muted' }, '普通')));
-        })) : h('div', { class: 'muted gd-hint' }, '點一天看那天吃了什麼'),
-      h('div', { class: 'gd-legend' }, [[2, '+2↑'], [1, '+1'], [0, '0'], [-1, '−1'], [-2, '−2↓']].map(function (x) {
-        return h('span', { class: 'gd-key g' + (x[0] < 0 ? 'm' + -x[0] : x[0]) }, dietPlant(x[0]).emoji, h('small', null, x[1]), h('b', null, n[x[0]] + ' 天'));
+        })) : h('div', { class: 'muted gd-hint' }, '點一天看那天的加分與扣分'),
+      h('div', { class: 'gd-legend' }, [[3, '+3↑'], [1, '+1~2'], [0, '0'], [-1, '−1'], [-2, '−2↓']].map(function (x) {
+        var p = dietPlant(x[0]), v = p.level;
+        return h('span', { class: 'gd-key g' + (v < 0 ? 'm' + -v : v) }, p.emoji, h('small', null, x[1]), h('b', null, n[v] + ' 天'));
       })),
-      h('div', { class: 'muted axnote' }, '每天的植物＝加分次數減扣分次數。'));
+      h('div', { class: 'muted axnote' }, '每天的植物＝加分減扣分。好的食物每次 +1；飯前後運動每餐最多 +1。'));
   }
 
   // ---- 每日自評 ----

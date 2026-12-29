@@ -264,6 +264,13 @@ td.auto { font-weight: 600; }
 .dstrip i.same { background: var(--accent); }
 .dstrip i.late { background: transparent; border: 2px solid var(--accent); }
 .dstrip i.missed { background: var(--warn); }
+.moodrow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.moodrow .btn { padding: 6px 0; font-size: 1.3rem; display: flex; flex-direction: column; align-items: center; }
+.moodrow small { font-size: .75rem; }
+.moods { display: flex; align-items: flex-end; gap: 3px; height: 40px; margin-top: 6px; }
+.moods i { flex: 1; min-width: 0; height: 3px; border-radius: 3px; background: var(--track); }
+.moods .m1 { height: 20%; background: var(--warn); } .moods .m2 { height: 40%; background: var(--warn); }
+.moods .m3 { height: 60%; background: var(--muted); } .moods .m4 { height: 80%; background: var(--accent); } .moods .m5 { height: 100%; background: var(--accent); }
 .dnudge { border-color: var(--warn); }
 .dcount { font-size: .875rem; margin-top: 6px; }
 .dcount.ok { color: var(--accent); }

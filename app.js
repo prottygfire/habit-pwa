@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v61';
+  var VERSION = '2026-12-29 v62';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -951,7 +951,7 @@
         nameLine(t),
         h('div', null, sub),
         cue ? h('div', { class: 'muted' }, '📍 ' + cue) : null,
-        done && note ? h('div', { class: 'muted' }, note) : null,
+        done && note ? h('div', { class: 'muted' }, moodOf(note) ? '今天心情 ' + moodLabel(moodOf(note)) : note) : null,
         !done && hasOptions(t) ? h('div', { class: 'muted' }, '點勾選，選今天做了什麼') : (t.id === SQUAT_TASK_ID && !done ? h('div', { class: 'muted' }, '點勾記次數，隨時都能記') : null)),
       isCounterTask(t) && !done ? h('button', { class: 'btn small', type: 'button', 'aria-label': t.name + ' 一鍵記為普通', onclick: function () { checkTask(t, date, '標準', DIET_PLAIN); } }, '普通') : null,
       ex ? h('button', { class: 'btn small', 'aria-label': '取消免責 ' + t.name, onclick: function () { unexemptTask(t, date); } }, '取消免責') : null,
@@ -968,7 +968,7 @@
   function accumItem(t, c, date) {
     var p = progress(t, date, c.idx), min = isMinFreq(t.freq), unit = min ? ' 分' : ' 次';
     var streak = taskStreak(t, date, c.idx, c.leave);
-    var doneToday = isDone(t, date, c.idx);
+    var doneToday = isDone(t, date, c.idx), cue = cuesOf()[t.id];
     var action;
     if (min) {
       var m = minutesOn(t, date, c.idx);
@@ -980,7 +980,8 @@
       h('div', { class: 'row' },
         h('div', { class: 'grow' },
           nameLine(t),
-          h('div', null, h('span', { class: 'chip dc' }, t.dim), h('span', { class: 'muted' }, '本' + UNIT[t.freq] + ' ' + p.done + '/' + p.target + unit + (streak > 0 ? ' 🔥' + streak + UNIT[t.freq] : '')))),
+          h('div', null, h('span', { class: 'chip dc' }, t.dim), h('span', { class: 'muted' }, '本' + UNIT[t.freq] + ' ' + p.done + '/' + p.target + unit + (streak > 0 ? ' 🔥' + streak + UNIT[t.freq] : ''))),
+          cue ? h('div', { class: 'muted' }, '📍 ' + cue) : null),
         action),
       h('div', { class: 'bar', style: 'margin-top:8px' }, h('i', { style: 'width:' + Math.round(Math.min(1, p.done / p.target) * 100) + '%' })));
   }
@@ -2227,10 +2228,24 @@
     card.appendChild(h('div', { style: 'margin-top:6px' },
       st.streak > 0 ? h('span', { class: 'chip on' }, '🔥 當晚連續 ' + st.streak + ' 天') : h('span', { class: 'chip' }, '當晚連續 0 天'),
       st.missRun > 0 ? h('span', { class: 'chip', style: 'border-color:var(--warn);color:var(--warn)' }, '已連漏 ' + st.missRun + ' 天') : null));
+    var ms = moodStats(diaryTaskOf(c.tasks), c.logs, today(), DIARY_WINDOW);
+    if (ms.n) {
+      card.appendChild(h('div', { style: 'margin-top:8px' }, '今天心情：近 ' + DIARY_WINDOW + ' 天平均 ', h('b', null, ms.avg), ' / 5（記了 ' + ms.n + ' 天）'));
+      card.appendChild(h('div', { class: 'moods', role: 'img', 'aria-label': '每天心情，左舊右新，越高越好' }, ms.days.map(function (x) { return h('i', { class: 'm' + x.mood, title: x.date + ' ' + (moodLabel(x.mood) || '沒記') }); })));
+    }
     var n = diaryNudge(c.tasks, c.logs, today(), c.idx, c.leave);
     if (n) card.appendChild(h('div', { class: 'alert' }, diaryNudgeText(n, 'app')));
     else if (st.missed && !st.missRun) card.appendChild(h('div', { class: 'muted', style: 'margin-top:6px' }, '目標順序：先讓「漏」歸零，再把「事後補」變成「當晚寫」。每次補寫只需要 ' + DIARY_MIN_CHARS + ' 個字。'));
     return card;
+  }
+
+  // The mood goes into the check-in note. An entry that is already ticked keeps the time it was first written (當晚／事後補 depends on it).
+  function saveMood(task, date, mood) {
+    var old = state.data.logs.filter(function (l) { return l.taskId === task.id && l.date === date; })[0];
+    if (!old || moodOf(old.note) === mood) return;
+    setLog(task, date, { tier: old.tier, minutes: 0, note: moodNote(mood), ts: old.ts });
+    state.rev++;
+    enqueue('toggle', { date: date, taskId: task.id, done: true, tier: old.tier || '標準', note: moodNote(mood) });
   }
 
   function diaryForm(L0, lg) {
@@ -2238,6 +2253,11 @@
     if (!lg.diary) return h('div', { class: 'card muted' }, '日記資料庫還沒設定：到 Apps Script 執行 setupLedger()。');
     var preview = L0.preview && L0.preview.date === L0.date ? h('div', { class: 'howto', style: 'white-space:pre-wrap' }, L0.preview.text || '（這天還沒有內容）') : null;
     var alreadyDone = task && isDone(task, L0.date, c.idx);
+    var mood = d.mood && d.mood.date === L0.date ? d.mood.n : 0, saved = task ? moodOf(noteOn(task, L0.date, c.idx)) : 0;
+    var moodRow = h('div', { class: 'moodrow', role: 'group', 'aria-label': '今天心情' }, MOODS.map(function (m) {
+      var on = (mood || saved) === m[0];
+      return h('button', { class: 'btn' + (on ? ' on' : ''), type: 'button', 'aria-pressed': String(on), onclick: function () { d.mood = { date: L0.date, n: m[0] }; if (alreadyDone) { saveMood(task, L0.date, m[0]); toast('心情記下了'); } render(); } }, m[1], h('small', null, m[2]));
+    }));
     var counter = h('div', { class: 'dcount' });
     var submit = h('button', { class: 'btn primary grow', type: 'submit', disabled: true }, '寫進日記');
     function refreshCount() {
@@ -2251,15 +2271,16 @@
     var form = h('form', { class: 'card', onsubmit: function (ev) {
       ev.preventDefault();
       if (diaryChars(d.diary) < DIARY_MIN_CHARS) { toast('至少 ' + DIARY_MIN_CHARS + ' 個字才算寫日記'); return; }
-      ledgerSend('diary', 'ledgerDiary', { date: L0.date, text: d.diary }, function (r) {
-        d.diary = ''; L0.preview = null;
-        tickByName(/日記/, L0.date, '');
+      ledgerSend('diary', 'ledgerDiary', { date: L0.date, text: d.diary + (mood ? '\n今天心情：' + moodLabel(mood) : '') }, function (r) {
+        d.diary = ''; d.mood = null; L0.preview = null;
+        tickByName(/日記/, L0.date, moodNote(mood));
         toast('已接在 ' + r.cell + ' 後面，日記打勾了');
       });
     } },
       h('label', { class: 'f', for: 'd-text' }, dayLabel(L0.date) + '發生了什麼？至少 ' + DIARY_MIN_CHARS + ' 個字（會接在 Year at a Glance 當天格子後面）'),
       h('textarea', { id: 'd-text', rows: '8', oninput: function (ev) { d.diary = ev.target.value; refreshCount(); } }, d.diary),
       counter,
+      h('div', { class: 'f', style: 'margin-top:10px' }, '今天心情（選填，點一下）'), moodRow,
       preview,
       h('div', { class: 'row', style: 'margin-top:12px' },
         submit,

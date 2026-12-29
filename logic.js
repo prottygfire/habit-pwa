@@ -384,6 +384,7 @@ function periodExtras(tasks, logs, start, end) {
     if (l.date < start || l.date > end || !t || isCounterTask(t)) continue;  // 飲食狀態 has its own summary (dietPeriod)
     if (l.tier === '進階') out.advanced++;
     if (isBonus(t, l.date) && !isAccumFreq(t.freq)) out.bonus++;
+    if (moodOf(l.note)) continue;   // 今天心情 is not a move or an option
     parseNote(l.note).forEach(function (p) {
       out.options[p.base] = (out.options[p.base] || 0) + 1;
       if (p.count > 0) out.reps[p.base] = (out.reps[p.base] || 0) + p.count;
@@ -2100,6 +2101,24 @@ var DIARY_WINDOW = 28;
 function diaryTaskOf(tasks) {
   for (var i = 0; i < tasks.length; i++) if (tasks[i].active && /日記/.test(tasks[i].name) && !isAccumFreq(tasks[i].freq)) return tasks[i];
   return null;
+}
+
+// 今天心情 (optional, one tap in the diary form): kept as '心情 4' in the note of that day's 寫日記 check-in, and as a line at the end of the entry.
+var MOODS = [[5, '😄', '很好'], [4, '🙂', '不錯'], [3, '😐', '普通'], [2, '😕', '低落'], [1, '😞', '很差']];
+function moodOf(note) { var m = /^心情 ([1-5])$/.exec(String(note || '')); return m ? Number(m[1]) : 0; }
+function moodNote(n) { return n ? '心情 ' + n : ''; }
+function moodLabel(n) { var m = MOODS.filter(function (x) { return x[0] === n; })[0]; return m ? m[1] + ' ' + m[2] : ''; }
+// Moods over the `days` days up to today -> {days: [{date, mood (0 = not noted)}], n, avg (null without notes)}
+function moodStats(task, logs, today, days) {
+  var by = {}, out = { days: [], n: 0, avg: null }, sum = 0;
+  if (task) logs.forEach(function (l) { if (l.taskId === task.id) by[l.date] = moodOf(l.note); });
+  for (var i = days - 1; i >= 0; i--) {
+    var d = addDays(today, -i), m = by[d] || 0;
+    out.days.push({ date: d, mood: m });
+    if (m) { out.n++; sum += m; }
+  }
+  if (out.n) out.avg = Math.round(sum / out.n * 10) / 10;
+  return out;
 }
 
 function diaryChars(text) { return Array.from(String(text || '').replace(/\s+/g, '')).length; }

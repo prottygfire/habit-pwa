@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-28 v52';
+  var VERSION = '2026-12-29 v53';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -904,7 +904,7 @@
     host.textContent = '';
     host.dataset.key = key;
     var c = ctx();
-    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
+    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
     var first = host.querySelector('input,button');
     if (first) first.focus();
   }
@@ -1238,13 +1238,14 @@
 
   // 這週算進來的運動: every counted activity and what it paid for; a watch session can be turned off ("不抵") when it should not count.
   function activitiesCard(plan) {
-    var list = plan.activities;
-    if (!list.length) return h('div', { class: 'card muted' }, '這週還沒有算進來的運動。手錶的運動與你勾的訓練會自動抵掉對應的項目。');
+    var list = plan.activities, odd = uncountedWorkouts(state.trainDate, dget('workouts'));
+    if (!list.length && !odd.length) return h('div', { class: 'card muted' }, '這週還沒有算進來的運動。手錶的運動與你勾的訓練會自動抵掉對應的項目。');
     return h('div', { class: 'card' }, h('div', { class: 'name' }, '這週算進來的運動'),
       list.map(function (a) {
         var key = '_no-' + a.kind, canOff = a.source === 'watch' && NO_CREDIT_KINDS_.indexOf(a.kind) >= 0;
         return h('div', { class: 'row', style: 'margin:8px 0' },
           h('div', { class: 'grow' }, h('div', { class: a.off ? 'muted' : '' }, a.label), h('div', { class: 'muted credit' }, offsetText(a))),
+          a.source === 'watch' && a.start ? typeFixButton(a) : null,
           canOff ? h('button', { class: 'btn small', onclick: function () {
             var on = !a.off;
             setTrainLocal(key, a.date, on ? { version: '不抵' } : null);
@@ -1252,8 +1253,42 @@
           } }, a.off ? '恢復' : '不抵') : a.source === 'manual' ? h('button', { class: 'btn small danger', onclick: function () { if (confirm('刪除這筆「' + a.label + '」？')) removeManualTrain(a); } }, '刪除') : null,
           a.manualItem && canOff ? h('button', { class: 'btn small danger', onclick: function () { if (confirm('刪除你手動記的那一筆？手錶那筆會留下。')) removeManualTrain({ item: a.manualItem, date: a.date }); } }, '刪手動') : null);
       }),
+      odd.length ? h('div', { class: 'muted', style: 'margin-top:8px' }, '手錶有記、但類型不在計畫裡，沒算進來：') : null,
+      odd.map(function (w) {
+        return h('div', { class: 'row', style: 'margin:8px 0' }, h('div', { class: 'grow muted' }, md(w.date) + ' ' + w.start.slice(11) + '　' + w.minutes + ' 分 ' + w.type), typeFixButton(w));
+      }),
       !hrKnown() && dget('workouts').length ? h('div', { class: 'variant' }, '目前取不到手錶的平均心率（後端 Store.gs 還沒更新），所以走路先全部照分鐘算；更新後只算心率在 Zone 2 區間的走路。') : null,
       h('div', { class: 'muted' }, '有氧：跑步等不看心率；手錶走路要單次 10 分鐘以上、平均心率在 Zone 2（預設 113～132）才算，更短或太悠閒的走路不會列在這裡。同一天同類型的手錶運動一起處理。'));
+  }
+
+  // 手錶選錯運動類型：三星 Health 存檔後不能改，所以在這裡更正（存在「運動」分頁的更正類型欄，手錶再同步也不會蓋掉）
+  function typeFixButton(w) {
+    return h('button', { class: 'btn small', onclick: function () { state.modal = { type: 'workoutType', task: { id: w.start + w.rawType }, workout: w, date: w.date }; renderModal(); } }, '改類型');
+  }
+
+  function workoutTypeModal(m) {
+    var w = m.workout, raw = w.rawType || w.type;
+    var types = [raw].concat(WORKOUT_FIX_TYPES.filter(function (t) { return t !== raw; }));
+    var form = h('form', { onsubmit: function (ev) {
+      ev.preventDefault();
+      var type = form.elements.type.value;
+      closeModal();
+      if (type === w.type) return;
+      dget('workouts').forEach(function (x) { if (x.start === w.start && (x.rawType || x.type) === raw) { x.rawType = raw; x.type = type; } });
+      enqueue('workoutType', { start: w.start, rawType: raw, type: type });
+      // the yoga tick the sync wrote from this session is not true any more
+      var yoga = trainOn('yoga', w.date);
+      if (w.type === '瑜伽' && yoga && /^自動：手錶瑜伽/.test(yoga.note || '')) { setTrainLocal('yoga', w.date, null); enqueue('trainSet', { date: w.date, item: 'yoga', done: false }); }
+      if (type === '重量訓練' && w.minutes >= STRENGTH_HALF_BELOW_) tickById(TASK_ID.strength, w.date, '手錶重訓');
+      toast('已改成「' + type + '」');
+    } },
+      h('p', { class: 'muted' }, dateTitle(w.date) + ' ' + w.start.slice(11) + '・' + w.minutes + ' 分。只改習慣 App 的紀錄，三星 Health 裡不會變。'),
+      h('label', { class: 'f', for: 'wt-type' }, '實際做的是'),
+      h('select', { id: 'wt-type', name: 'type' }, types.map(function (t) { return h('option', { value: t, selected: t === w.type }, t + (t === raw ? '（手錶記的）' : '')); })),
+      h('div', { class: 'row', style: 'margin-top:14px' },
+        h('button', { class: 'btn primary grow', type: 'submit' }, '儲存'),
+        h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
+    return modalShell('更正運動類型', form);
   }
 
   // A manual entry can be taken back: its row goes, and a cardio entry gives its minutes back to the weekly run total.
@@ -1598,8 +1633,8 @@
   }
   // 勾選「照上次做了」：沿用上次的每組次數與重量（第一次就用次數下限、重量留空，之後按編輯補）
   function quickLogEntry(m, date, past) {
-    var last = past.filter(function (r) { return r.move === m.name; }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; })[0], reps = [], i;
-    for (i = 0; i < m.sets; i++) reps.push(last && last.reps.length ? (last.reps[i] || last.reps[last.reps.length - 1]) : m.repsLow);
+    var last = past.filter(function (r) { return r.move === m.name; }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; })[0], reps = [], i, n = strengthSetCount(m, null, last);
+    for (i = 0; i < n; i++) reps.push(last && last.reps.length ? (last.reps[i] || last.reps[last.reps.length - 1]) : m.repsLow);
     return { date: date, move: m.name, reps: reps, weight: last ? last.weight : 0, note: '' };
   }
 
@@ -1626,22 +1661,26 @@
     var past = dget('strength').filter(function (r) { return r.date < date; });
     var adv = strengthAdvice(mv, past);
     var w0 = cur ? cur.weight : adv.last ? adv.last.weight : '';
+    var setN = 0, setBox = h('div', { class: 'sets' });
+    function addSet() {
+      var i = setN++;
+      setBox.appendChild(h('label', { class: 'setb' }, '第 ' + (i + 1) + ' 組',
+        h('input', { type: 'number', name: 'r' + i, min: '0', max: '999', inputmode: 'numeric', placeholder: String(mv.repsHigh), value: cur && cur.reps[i] ? cur.reps[i] : '' })));
+      if (setN >= 12) moreBtn.hidden = true;
+    }
+    var moreBtn = h('button', { class: 'btn small', type: 'button', style: 'margin-top:8px', onclick: addSet }, '＋ 加一組');
+    for (var k = strengthSetCount(mv, cur, adv.last); k > 0; k--) addSet();
     var form = h('form', { onsubmit: function (ev) {
       ev.preventDefault();
       var reps = [];
-      for (var i = 0; i < mv.sets; i++) { var n = parseInt(form.elements['r' + i].value, 10); if (n > 0) reps.push(n); }
+      for (var i = 0; i < setN; i++) { var n = parseInt(form.elements['r' + i].value, 10); if (n > 0) reps.push(n); }
       if (!reps.length) { toast('至少填一組的次數'); return; }
       var entry = { date: date, move: mv.name, reps: reps, weight: mv.weighted ? (parseFloat(form.elements.weight.value) || 0) : 0, note: form.elements.note.value.trim() };
       saveStrengthLocal(entry);
       closeModal();
     } },
       h('p', { class: 'muted' }, dateTitle(date) + '・目標 ' + adv.target),
-      h('div', { class: 'sets' }, (function () {
-        var list = [];
-        for (var i = 0; i < mv.sets; i++) list.push(h('label', { class: 'setb' }, '第 ' + (i + 1) + ' 組',
-          h('input', { type: 'number', name: 'r' + i, min: '0', max: '999', inputmode: 'numeric', placeholder: String(mv.repsHigh), value: cur && cur.reps[i] ? cur.reps[i] : '' })));
-        return list;
-      }())),
+      setBox, moreBtn,
       mv.weighted ? h('label', { class: 'f', for: 's-weight' }, '重量（公斤，同一個動作每組用同樣重量）') : null,
       mv.weighted ? h('input', { type: 'number', id: 's-weight', name: 'weight', min: '0', max: '500', step: '0.5', inputmode: 'decimal', value: w0 || '' }) : h('input', { type: 'hidden', name: 'weight', value: '' }),
       h('label', { class: 'f', for: 's-note' }, '備註（選填，例如手腕痠、換了彈力帶）'),
@@ -2204,6 +2243,13 @@
     if (future) return nodes;
     var past = dget('strength').filter(function (r) { return r.date < date; });
     moves.forEach(function (m) { nodes.push(strengthRow(m, date, past)); });
+    var others = placeMoves(item.day === 'A' ? 'B' : 'A');
+    if (others.length) {
+      var box = h('details', { class: 'card', open: !!state.otherMovesOpen || others.some(function (m) { return logged.some(function (r) { return r.move === m.name; }); }) },
+        h('summary', null, '今天也做了別的動作（' + (item.day === 'A' ? 'B' : 'A') + ' 日清單）'), others.map(function (m) { return strengthRow(m, date, past); }));
+      box.addEventListener('toggle', function () { state.otherMovesOpen = box.open; });
+      nodes.push(box);
+    }
     return nodes;
   }
 

@@ -2132,6 +2132,7 @@ var TRAIN_KIND_NAMES_ = { cardio: '有氧', strength: '力量', yoga: '瑜珈', 
 var TRAIN_DAY_NAMES_ = ['一', '二', '三', '四', '五', '六', '日'];
 var WATCH_CARDIO_ = ['跑步', '跑步機', '走路', '健行', '登階', '爬樓梯機', '橢圓機', '室內單車'];
 var WATCH_STRENGTH_ = ['肌力訓練', '重量訓練', '徒手訓練'];
+var WORKOUT_FIX_TYPES = ['重量訓練', '瑜伽', 'HIIT', '跑步', '跑步機', '走路', '健行', '登階', '橢圓機', '室內單車', '伸展'];   // what a wrongly recorded watch session can be changed to
 var CARDIO_MIN_WATCH_ = 10;       // a watch cardio session shorter than this is not counted
 var WALK_MIN_WATCH_ = 10;         // a watch 走路 needs this long (11/16: lowered from 20 to 10; same floor as Health.gs), and its heart rate must be in the Zone 2 band
 var STRENGTH_HALF_BELOW_ = 20;    // strength with minutes filled in and under this counts as half a session (11/17: 30 -> 20, your sessions are at least 20 minutes)
@@ -2170,6 +2171,18 @@ function activityLabel_(a, type) {
   return '週' + TRAIN_DAY_NAMES_[weekdayOf(a.date) - 1] + ' ' + (a.minutes ? a.minutes + ' 分 ' : '') + what + '（' + src + '）';
 }
 
+// This week's watch sessions of a type the plan does not know (e.g. 運動(代碼0), the watch's 「其他」): not counted until their type is corrected.
+function uncountedWorkouts(date, workouts) {
+  var start = addDays(date, -(weekdayOf(date) - 1)), end = addDays(start, 6);
+  return (workouts || []).filter(function (w) { return w.start && w.date >= start && w.date <= end && !watchKindOf_(w.type) && trainNum_(w.minutes) >= CARDIO_MIN_WATCH_; });
+}
+
+// How many set boxes the form shows: what was logged (now, else last time) when that is more than the target.
+function strengthSetCount(move, cur, last) {
+  var r = cur || last;
+  return Math.min(12, Math.max(move.sets, r && r.reps ? r.reps.length : 0));
+}
+
 // Everything done in the Mon–Sun week that holds `date`, one entry per real workout:
 // {date, kind, minutes, source: 'tick'|'watch'|'manual', item, label, off}. A tick and a watch session of the same day and kind are ONE workout
 // (the watch's minutes win, the tick's item is kept). A 「_no-<kind>」 row turns that day's watch sessions of that kind off (still listed).
@@ -2187,7 +2200,7 @@ function trainingActivities(date, train, workouts, zone) {
     if (!kind || !inWeek(w.date)) return;
     if (kind === 'cardio' && min < (w.type === '走路' ? WALK_MIN_WATCH_ : CARDIO_MIN_WATCH_)) return;
     if (w.type === '走路' && !(Number(w.hr) >= zone[0] && Number(w.hr) <= zone[1])) return;   // a relaxed walk is not Zone 2 training
-    var a = { date: w.date, kind: kind, minutes: Math.round(min), source: 'watch', item: '', label: '', off: !!noCredit[w.date + '|' + kind], type: w.type };
+    var a = { date: w.date, kind: kind, minutes: Math.round(min), source: 'watch', item: '', label: '', off: !!noCredit[w.date + '|' + kind], type: w.type, start: w.start || '', rawType: w.rawType || w.type };
     watch.push(a); out.push(a);
   });
   // a tick the app wrote itself from the watch (note 「自動：…」) never counts on top of a session you already claimed with your own tick
@@ -2677,7 +2690,7 @@ function squatWeekSum(logs, date) { return moveWeekSum(logs, date, SQUAT_NAME); 
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。
 
-var API_LEVEL = 4;
+var API_LEVEL = 5;
 
 function apiMismatch(backendLevel) { return !(backendLevel >= API_LEVEL); }
 

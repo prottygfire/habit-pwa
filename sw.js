@@ -2,7 +2,7 @@
 // The shell is answered from the cache without waiting for the network. A new version arrives as a whole: build.py writes a
 // hash of the shell files into CACHE, so any change makes a new sw.js, the browser installs it in the background, and
 // app.js switches over (see "new version" there). Never edit CACHE by hand.
-var CACHE = 'habit-shell-2dfa064a8c9e';
+var CACHE = 'habit-shell-5c3f495102c4';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'map.js', 'map/maps.json', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 // The map pictures (a few MB in all) have their own store: build.py names it after the pictures themselves, so a new app version keeps

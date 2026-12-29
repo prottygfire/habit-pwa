@@ -151,12 +151,6 @@ nav#tabs button { font-size: .8125rem; padding: 0 2px; }
 .spark { display: block; width: 100%; height: 64px; color: var(--accent); margin-top: 6px; }
 .alert { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--warn); color: var(--warn); font-size: .875rem; }
 .good { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--accent); color: var(--accent); font-size: .875rem; }
-.scale { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
-.scale .sl { width: 3.2em; flex: none; }
-.scale .se { flex: 0 0 calc(100% - 3.2em); margin-left: 3.2em; margin-top: -4px; font-size: .75rem; }
-.sbtns { display: flex; gap: 6px; }
-.sb { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
-.sb.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
 .flags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .fl { min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
 .fl.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }

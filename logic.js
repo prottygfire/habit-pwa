@@ -460,7 +460,7 @@ function buildPlanText(kind, date, goals) {
 }
 
 // ---- Training menu (the 「訓練」 tab): what you CAN do today. Never a to-do: nothing here affects 必做 rates or streaks. ----
-// One merged plan (10/26): home strength A/B (kettlebell + band), Zone 2, one bodyweight home interval, your fixed yoga classes
+// One merged plan (10/26): home strength A/B (kettlebell + band), Zone 2, your fixed yoga classes
 // and the Saturday gym session, plus at most one 5-minute mobility / pelvic-floor item a day. The old Samsung run plan is retired.
 // Week 1 starts on `start` (a Monday). Weekday numbers: 1 = Monday ... 7 = Sunday.
 //
@@ -469,6 +469,7 @@ function buildPlanText(kind, date, goals) {
 //   fixed items (your classes, the gym) are counted on their own.
 
 var TRAIN_WEEKS = 12;
+var CYCLE_FROM = '2027-01-11';   // a Monday: from here on the same week repeats (每週循環), whatever trainStart says; the 12-week plan ends the day before
 var TRAIN_STATES = ['精神好', '普通', '疲勞'];
 
 // Zone 2 minutes by week: Tuesday, and the long Sunday one, plus a short Thursday one. 11/16: scaled up 1.5x to fit a weekly goal of 150 minutes
@@ -504,22 +505,8 @@ function zone2Item_(id, title, minutes, tier) {
     '縮短到 25–30 分，或改快走', '', { planned: minutes, isRun: true, tier: tier });
 }
 
-// 居家徒手間歇 (replaces the kettlebell interval, 11/16): 4 moves per round, 40 s work / 20 s rest. Odd weeks circuit A, even weeks circuit B.
-var INTERVAL_A = ['高抬腿', '深蹲（快速）', '登山者', '開合跳'];
-var INTERVAL_B = ['弓箭步（交替）', '伏地挺身（可跪姿）', '快速臀橋', '登山者'];
-
-// Old rows used 'kb-interval'; they count as the new item everywhere.
+// The home interval left the plan on 2026-12-29 (v58). Old rows, 'kb-interval' included, still count as an interval session.
 function trainCanonItem_(id) { return id === 'kb-interval' ? 'home-interval' : id; }
-
-function intervalRounds_(week) { return week <= 4 ? 3 : week <= 8 ? 4 : 5; }
-
-function intervalItem_(week) {
-  var n = intervalRounds_(week), moves = week % 2 === 1 ? INTERVAL_A : INTERVAL_B;
-  return trainItem_('home-interval', 'interval', '居家徒手間歇 ' + n + ' 輪', '⚡', 5 + n * 4 + (n - 1) + 3,
-    ['熱身 5 分鐘 → 每個動作 40 秒做、20 秒休，一輪 4 個動作，輪間多休 1 分鐘，共 ' + n + ' 輪 → 收操 3 分鐘',
-      (week % 2 === 1 ? '循環 A：' : '循環 B：') + moves.join('、'), '胸悶、頭暈或任何不適就立刻停下'],
-    '全部改低衝擊（高抬腿改原地快步抬膝，開合跳改側步點地，登山者放慢），輪數減 1', '最後一輪每個動作做 45 秒', { tier: 'opt', time: '白天' });
-}
 
 function gymItem_(week) {
   var lower = week % 2 === 1;
@@ -535,20 +522,38 @@ function yogaItem_() {
 function pelvicItem_() { return trainItem_('pelvic', 'pelvic', '骨盆底控制與呼吸', '🫁', 5, PELVIC_MOVES, '只做腹式呼吸放鬆', ''); }
 function hipItem_() { return trainItem_('hip', 'mobility', '髖部放鬆 5 分', '🤸', 5, HIP_MOVES, '', ''); }
 
-// -> {week, started, finished, items:[...]} for one date. start: 'YYYY-MM-DD' of week 1's Monday.
+// 每週循環: strength twice (下肢 and 上肢, Tuesday and Saturday, swapped every other week), Zone 2 on Monday and a long one on Sunday, yoga on
+// Wednesday and Thursday, Friday off. The Thursday run and the Saturday walk are extras.
+function cycleItems_(wd, n) {
+  var tueLower = n % 2 === 1;
+  function lift(day) { return Object.assign(homeStrengthItem_(day), { title: '重訓 ' + day + '：' + (day === 'A' ? '下肢' : '上肢＋臀髖') + '（健身房／居家）' }); }
+  if (wd === 1) return [zone2Item_('run-z2', 'Zone 2 60 分', 60, 'std'), pelvicItem_()];
+  if (wd === 2) return [lift(tueLower ? 'A' : 'B'), hipItem_()];
+  if (wd === 3) return [yogaItem_()];
+  if (wd === 4) return [yogaItem_(), zone2Item_('run-short', 'Zone 2 短 ' + Z2_THU + ' 分（走路或慢跑，可選）', Z2_THU, 'opt')];
+  if (wd === 5) return [pelvicItem_()];
+  if (wd === 6) return [lift(tueLower ? 'B' : 'A'), Object.assign(zone2Item_('run-walk', '戶外走路 30 分（可選）', 30, 'opt'),
+    { icon: '🚶', easy: '隨意走走，不管心率', detail: ['走快一點、還能說話的速度；心率進 Zone 2 才會抵有氧', '下雨就跳過'] })];
+  return [zone2Item_('run-long', '長 Zone 2 80 分', 80, 'min'), pelvicItem_()];
+}
+
+// -> {week, started, cycle, items:[...]} for one date. start: 'YYYY-MM-DD' of week 1's Monday. cycle: the repeating week; week then counts from CYCLE_FROM.
 function trainingMenu(date, start) {
   var diff = daysBetween(start, date);
-  if (diff < 0) return { week: 0, started: false, finished: false, items: [] };
-  var raw = Math.floor(diff / 7) + 1;
-  var week = Math.min(raw, TRAIN_WEEKS), wd = weekdayOf(date), items = [];
+  if (diff < 0) return { week: 0, started: false, cycle: false, items: [] };
+  if (date >= CYCLE_FROM) {
+    var n = Math.floor(daysBetween(CYCLE_FROM, date) / 7) + 1;
+    return { week: n, started: true, cycle: true, items: cycleItems_(weekdayOf(date), n) };
+  }
+  var week = Math.min(Math.floor(diff / 7) + 1, TRAIN_WEEKS), wd = weekdayOf(date), items = [];
   if (wd === 1) items = [homeStrengthItem_('A'), pelvicItem_()];
   else if (wd === 2) items = [zone2Item_('run-z2', 'Zone 2 ' + Z2_TUE[week - 1] + ' 分', Z2_TUE[week - 1], 'std'), hipItem_()];
-  else if (wd === 3) items = [yogaItem_(), intervalItem_(week)];
+  else if (wd === 3) items = [yogaItem_()];
   else if (wd === 4) items = [yogaItem_(), zone2Item_('run-short', 'Zone 2 短 ' + Z2_THU + ' 分（走路或慢跑）', Z2_THU, 'opt'), hipItem_()];
   else if (wd === 5) items = [homeStrengthItem_('B'), pelvicItem_()];
   else if (wd === 6) items = [gymItem_(week)];
   else items = [zone2Item_('run-long', '長 Zone 2 ' + Z2_SUN[week - 1] + ' 分', Z2_SUN[week - 1], 'min'), pelvicItem_()];
-  return { week: week, started: true, finished: raw > TRAIN_WEEKS, items: items };
+  return { week: week, started: true, cycle: false, items: items };
 }
 
 // The week that contains `date`, sized three ways: the core you keep when busy (min), the full plan (std), and the extras (opt).
@@ -568,10 +573,10 @@ function trainingWeekLoad(date, start) {
 }
 
 // 開機提醒: today's suggested training items that are still open, from the rolling week plan (see trainplan.js), without the pelvic-floor one
-// ([] before the plan starts, after it ends, or once everything is done). workouts: the watch rows (optional).
+// ([] before the plan starts or once everything is done). workouts: the watch rows (optional).
 function trainingReminder(date, start, trainLogs, workouts, zone) {
   var plan = trainingWeekPlan(date, start, trainLogs || [], workouts || [], date, zone);
-  if (!plan.started || plan.finished) return [];
+  if (!plan.started) return [];
   var day = plan.days.filter(function (d) { return d.date === date; })[0];
   // the pelvic-floor item stays off a screen others may see (same rule as Telegram)
   return day ? day.items.filter(function (it) { return it.status === 'planned' && it.id !== 'pelvic'; }) : [];
@@ -1121,20 +1126,6 @@ var GOALS = [
   { id: '3', name: '耐力', icon: '🔥' }
 ];
 
-// Self check-in: 1-5 scales (worseHigh: a high number is the bad end) and yes/no flags (good: yes is the good answer).
-var CHECKIN_METRICS = [
-  { key: 'energy', label: '精力', low: '低', high: '高', worseHigh: false },
-  { key: 'mood', label: '心情', low: '差', high: '好', worseHigh: false },
-  { key: 'stress', label: '壓力', low: '小', high: '大', worseHigh: true },
-  { key: 'sore', label: '痠痛', low: '無', high: '很痠', worseHigh: true }
-];
-var CHECKIN_FLAGS = [
-  { name: '蛋白質達標', good: true },
-  { name: '睡前3小時沒進食', good: true },
-  { name: '酒精', good: false },
-  { name: '咖啡因超過2杯', good: false }
-];
-
 function timeMin_(s) {
   var m = /(\d{2}):(\d{2})$/.exec(String(s || ''));
   return m ? +m[1] * 60 + +m[2] : null;
@@ -1200,29 +1191,6 @@ function healthSeries(health, today, days, field) {
     var v = field === 'bedLine' ? bedLine_(r.bed) : Number(r[field]);
     if (notNull_(v) && v > 0) out.push({ date: r.date, value: v });
   });
-  return out;
-}
-
-function checkinOn(checkins, date) {
-  var list = checkins || [];
-  for (var i = 0; i < list.length; i++) if (list[i].date === date) return list[i];
-  return null;
-}
-
-// Average of each 1-5 metric (and each custom one) over the last `days` days, and how many days each flag was ticked.
-function checkinSummary(checkins, today, days) {
-  var rows = rowsBetween_(checkins, addDays(today, -(days - 1)), today);
-  var out = { n: rows.length, avg: {}, extra: {}, flags: {} };
-  CHECKIN_METRICS.forEach(function (m) {
-    out.avg[m.key] = mean_(rows.map(function (r) { return Number(r[m.key]); }).filter(function (x) { return x > 0; }));
-  });
-  var extraVals = {};
-  rows.forEach(function (r) {
-    var e = r.extra || {};
-    for (var k in e) if (Number(e[k]) > 0) (extraVals[k] = extraVals[k] || []).push(Number(e[k]));
-    (r.flags || []).forEach(function (f) { out.flags[f] = (out.flags[f] || 0) + 1; });
-  });
-  for (var k in extraVals) out.extra[k] = mean_(extraVals[k]);
   return out;
 }
 
@@ -1333,8 +1301,6 @@ function reviewOf_(data, month, today) {
   });
   (data.strength || []).forEach(function (r) { if (r.date >= w.start && r.date <= w.end) strengthDays[r.date] = true; });
   out.zone2Min = zone; out.strengthDays = Object.keys(strengthDays).length;
-  var cs = checkinSummary(data.checkins || [], w.end, daysBetween(w.start, w.end) + 1);
-  out.checkins = cs.n; out.energy = cs.avg.energy; out.mood = cs.avg.mood; out.stress = cs.avg.stress; out.sore = cs.avg.sore;
   return out;
 }
 
@@ -1354,7 +1320,6 @@ function monthReviewText(rev) {
   L.push('步數 平均 ' + (notNull_(c.steps) ? Math.round(c.steps) : '—') + (notNull_(p.steps) ? '（上月 ' + Math.round(p.steps) + '）' : '') + '，最低心率平均 ' + (notNull_(c.rhr) ? Math.round(c.rhr) : '—'));
   if (notNull_(c.weightFirst)) L.push('體重 ' + c.weightFirst + ' → ' + c.weightLast + ' kg' + (notNull_(c.fatFirst) ? '，體脂 ' + c.fatFirst + ' → ' + c.fatLast + '%' : ''));
   L.push('重量訓練 ' + c.strengthDays + ' 天（上月 ' + (p.strengthDays || 0) + '），Zone 2 共 ' + c.zone2Min + ' 分鐘（上月 ' + (p.zone2Min || 0) + '）');
-  if (c.checkins) L.push('自評（' + c.checkins + ' 天）精力 ' + (notNull_(c.energy) ? c.energy.toFixed(1) : '—') + '、心情 ' + (notNull_(c.mood) ? c.mood.toFixed(1) : '—') + '、壓力 ' + (notNull_(c.stress) ? c.stress.toFixed(1) : '—') + '、痠痛 ' + (notNull_(c.sore) ? c.sore.toFixed(1) : '—'));
   return L.join('\n');
 }
 
@@ -2271,7 +2236,8 @@ function isMealMoveTask_(t) {
   return !!t && !isCounterTask(t) && /飯前|飯後/.test(t.name || '');
 }
 
-var EFFORT_MANUAL_TITLES_ = { 'x-cardio': '手動：有氧', 'x-strength': '手動：力量', 'x-yoga': '手動：瑜珈', 'x-interval': '手動：間歇', 'x-other': '手動：其他' };
+// items that are not in the week's menu: what you typed in yourself, and the home interval that left the plan
+var EFFORT_MANUAL_TITLES_ = { 'home-interval': '居家徒手間歇', 'x-cardio': '手動：有氧', 'x-strength': '手動：力量', 'x-yoga': '手動：瑜珈', 'x-interval': '手動：間歇', 'x-other': '手動：其他' };
 
 function effortDayList_(start) {
   var out = [];
@@ -2339,7 +2305,7 @@ function effortWeek(data, anyDateInWeek, trainStart, zone) {
   var trainMap = {}, trainOrder = [], trainRows = [], sameMin = 0, trainOnlyMin = 0;
   (data.train || []).forEach(function (r) {
     if (!inWeek(r.date) || !r.item || r.item.charAt(0) === '_') return;
-    var i = at[r.date], m = Number(r.minutes) || 0, title = titles[trainCanonItem_(r.item)] || EFFORT_MANUAL_TITLES_[r.item] || r.item;
+    var i = at[r.date], m = Number(r.minutes) || 0, title = titles[trainCanonItem_(r.item)] || EFFORT_MANUAL_TITLES_[trainCanonItem_(r.item)] || r.item;
     days[i].trainN++; days[i].trainMin += m; days[i].any = true;
     var best = matchWatchSession_(watchRows, r.date, trainItemKind_(r.item), m, /^x-/.test(r.item));   // the same pairing rule as the training plan (trainplan.js)
     if (best) { best.claimed = true; best.trainItem = r.item; best.trainTitle = title; sameMin += m; } else trainOnlyMin += m;
@@ -2405,6 +2371,7 @@ var SAME_SESSION_RATIO_ = 0.3;    // a manual entry within 30% of a same-day, sa
 var NO_CREDIT_KINDS_ = ['cardio', 'strength', 'yoga', 'interval'];
 var ZONE2_HR_ = [113, 132];        // a watch walk counts only when its average heart rate is inside this band (same default as Health.gs)
 var CARDIO_WEEK_TIERS_ = { min: 150, std: 200, all: 250 };   // weekly Zone 2 minutes, walks in the band included
+var CYCLE_LOAD_ = { cardio: { min: 150, std: 150, all: 208 }, strength: { min: 2, std: 2, all: 2 } };   // 每週循環: one target each; all = both optional walks too
 
 // Training item id -> quota kind. Warm-up style items (pelvic) and state rows count for nothing (null).
 function trainItemKind_(item) {
@@ -2545,7 +2512,7 @@ function trainingCredits(activities) {
 
 // ---- 週計畫: fill the week's pool from what was done, then re-plan the rest ----
 var CARDIO_DONE_RATIO_ = 0.8;                         // a run slot filled this much counts as done
-var CARDIO_ORDER_ = ['run-long', 'run-z2', 'run-short'];   // minutes fill the core of the week first
+var CARDIO_ORDER_ = ['run-long', 'run-z2', 'run-short', 'run-walk'];   // minutes fill the core of the week first
 var TIER_RANK_ = { min: 0, std: 1, opt: 2 };
 
 function copyPlanItem_(it, date) {
@@ -2557,13 +2524,13 @@ function copyPlanItem_(it, date) {
 
 function isHeavyKind_(kind) { return kind === 'strength' || kind === 'interval'; }
 
-// -> {started, finished, week, weekStart, days: [{date, rest, items}], credits, activities, load}
+// -> {started, cycle, week, weekStart, days: [{date, rest, items}], credits, activities, load}
 // items = trainingMenu items + {status: 'done'|'planned'|'missed', movedFrom, credit, remainingMin}.
 // `today` decides what is already behind you: only today and later days get suggestions. The week is Mon–Sun and nothing carries over.
 function trainingWeekPlan(date, start, train, workouts, today, zone) {
   train = train || []; workouts = workouts || [];
   var menu = trainingMenu(date, start), weekStart = addDays(date, -(weekdayOf(date) - 1));
-  if (!menu.started) return { started: false, finished: false, week: 0, weekStart: weekStart, days: [], credits: trainingCredits([]), activities: [], load: null };
+  if (!menu.started) return { started: false, cycle: false, week: 0, weekStart: weekStart, days: [], credits: trainingCredits([]), activities: [], load: null };
   var acts = trainingActivities(date, train, workouts, zone), cr = trainingCredits(acts);
   var dates = [], pool = [], rest = {}, i;
   for (i = 0; i < 7; i++) dates.push(addDays(weekStart, i));
@@ -2579,18 +2546,18 @@ function trainingWeekPlan(date, start, train, workouts, today, zone) {
   function markDone(p, text) { p.status = 'done'; p.credit = text; }
 
   // 1a. a tick of this very item fills it first and uses up its own share of the quota (so it can never also pay for another item)
-  var ownBy = {}, cardioLeft = cr.cardioMin, gymLeft = cr.gym, homeLeft = cr.home, intervalLeft = cr.interval;
+  var ownBy = {}, cardioLeft = cr.cardioMin, gymLeft = cr.gym, homeLeft = cr.home;
   acts.forEach(function (a) { if (!a.off && a.item) (ownBy[a.item] = ownBy[a.item] || []).push(a); });
   pool.forEach(function (p) {
     var own = ownBy[p.id], kind = trainItemKind_(p.id);
-    if (!own || (kind !== 'cardio' && kind !== 'strength' && kind !== 'interval')) return;
+    if (!own || (kind !== 'cardio' && kind !== 'strength')) return;
     markDone(p, '抵自 ' + own.map(function (a) { return a.label; }).join('、'));
     p.placed = own[0].date;   // it shows where you did it
     var minutes = 0, units = 0;
     own.forEach(function (a) { minutes += a.minutes; units += strengthUnits_(a); });
     if (kind === 'cardio') cardioLeft = Math.max(0, cardioLeft - Math.min(p.minutes, minutes));
-    else if (kind === 'strength') { if (/^strength/.test(p.id)) gymLeft = Math.max(0, gymLeft - units); else homeLeft = Math.max(0, homeLeft - units); }
-    else intervalLeft = Math.max(0, intervalLeft - own.length);
+    else if (/^strength/.test(p.id)) gymLeft = Math.max(0, gymLeft - units);
+    else homeLeft = Math.max(0, homeLeft - units);
   });
   // 1b. the rest of the cardio minutes, long run first
   CARDIO_ORDER_.forEach(function (id) {
@@ -2616,8 +2583,6 @@ function trainingWeekPlan(date, start, train, workouts, today, zone) {
     if (f >= 1) { markDone(p, creditText('strength')); p._byQuota = true; }
   });
   if (gymP && gymP.status !== 'done') { gymFill += Math.min(1 - gymFill, homeLeft); if (gymFill >= 1) { markDone(gymP, creditText('strength')); gymP._byQuota = true; } }
-  var ivP = byId('home-interval');
-  if (ivP && ivP.status !== 'done' && intervalLeft >= 1) { markDone(ivP, creditText('interval')); ivP._byQuota = true; }
   pool.forEach(function (p) {
     if (p.id === 'yoga') { if (acts.some(function (a) { return !a.off && a.kind === 'yoga' && a.date === p.date; })) markDone(p, creditText('yoga', p.date)); }
     else if (p.id === 'hip') {
@@ -2637,7 +2602,7 @@ function trainingWeekPlan(date, start, train, workouts, today, zone) {
   }
   pool.forEach(function (p) {
     if (p.status === 'done') return;
-    var kind = trainItemKind_(p.id), movable = !p.fixed && (kind === 'cardio' || kind === 'strength' || kind === 'interval');
+    var kind = trainItemKind_(p.id), movable = !p.fixed && (kind === 'cardio' || kind === 'strength') && !(menu.cycle && p.tier === 'opt');   // 每週循環: a skipped extra is simply skipped, Friday stays a day off
     if (rest[p.date]) { if (movable && p.date >= weekStart) moving.push(p); else p.placed = null; return; }
     if (p.date === today && movable && isHeavyKind_(kind) && acts.some(function (x) { return !x.off && x.date === today && isHeavyKind_(x.kind); })) { moving.push(p); return; }   // today already has its heavy session
     if (p.date >= today && movable && kind === 'strength' && strengthDoneNear(p.date)) { moving.push(p); return; }   // strength was just done: do not stack another one next to it
@@ -2681,9 +2646,10 @@ function trainingWeekPlan(date, start, train, workouts, today, zone) {
     items.forEach(function (p) { delete p.placed; delete p.date; delete p._q; delete p._byQuota; });
     return { date: d, rest: !!rest[d], items: items };
   });
+  var tiers = menu.cycle ? CYCLE_LOAD_ : { cardio: CARDIO_WEEK_TIERS_, strength: { min: 2, std: 3, all: 3 } };
   return {
-    started: true, finished: menu.finished, week: menu.week, weekStart: weekStart, days: days, credits: cr, activities: acts,
-    load: { cardio: { done: cr.cardioMin, min: CARDIO_WEEK_TIERS_.min, std: CARDIO_WEEK_TIERS_.std, all: CARDIO_WEEK_TIERS_.all }, strength: { done: cr.strength, min: 2, std: 3, all: 3 } }
+    started: true, cycle: menu.cycle, week: menu.week, weekStart: weekStart, days: days, credits: cr, activities: acts,
+    load: { cardio: Object.assign({ done: cr.cardioMin }, tiers.cardio), strength: Object.assign({ done: cr.strength }, tiers.strength) }
   };
 }
 
@@ -2734,14 +2700,9 @@ function attributeActivities_(acts, pool) {
       add(a, best.p, 'units', take); slotNeed[best.p.id] -= take; left -= take;
     }
   });
-  // interval, yoga (a class also pays that day's hip item), hip
-  var ivDone = false;
+  // yoga (a class also pays that day's hip item), hip
   live.forEach(function (a) {
-    if (a.kind === 'interval') {
-      var ip = item('home-interval');
-      if (!ip || ivDone) return;
-      if (a.item === 'home-interval' || ip._byQuota) { add(a, ip, 'units', 1); ivDone = true; }
-    } else if (a.kind === 'yoga') {
+    if (a.kind === 'yoga') {
       pool.forEach(function (p) { if ((p.id === 'yoga' || p.id === 'hip') && p.date === a.date && p.status === 'done') add(a, p, 'units', 1); });
     } else if (a.kind === 'hip') {
       var yogaToo = live.some(function (b) { return b.kind === 'yoga' && b.date === a.date; });

@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v57';
+  var VERSION = '2026-12-29 v58';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -197,7 +197,7 @@
         state.data = { ledger: keepLedger, tasks: res.tasks, logs: res.logs, leave: res.leave, goals: res.goals, history: res.history, train: res.train || [], settings: res.settings || {},
           slipItems: res.slipItems || [], slips: res.slips || [], rewards: res.rewards || [], redemptions: res.redemptions || [],
           library: res.library || [], challenges: res.challenges || [], exempts: res.exempts || [],
-          workouts: res.workouts || [], health: res.health || [], screen: res.screen || [], checkins: res.checkins || [], strengthMoves: res.strengthMoves || [], strength: res.strength || [], goalMap: res.goalMap || [] };
+          workouts: res.workouts || [], health: res.health || [], screen: res.screen || [], strengthMoves: res.strengthMoves || [], strength: res.strength || [], goalMap: res.goalMap || [] };
         changed = !before || before !== JSON.stringify(Object.assign({}, state.data, { ledger: null }));
         state.rev++;
         LS.set('habit.data', state.data);
@@ -457,7 +457,7 @@
   function trainOn(id, date) { return trainRows().filter(function (r) { return r.item === id && r.date === date; })[0]; }
   function trainStateOn(date) { var r = trainOn('_state', date); return r ? r.version : ''; }
   // The habit tasks this tab feeds, by id (the same ids Health.gs uses), so renaming a task never breaks the link.
-  var TASK_ID = { run: 't3fa08612', strength: 'tb7a1c4e0', hiit: 'tc2d9f5a3' };
+  var TASK_ID = { run: 't3fa08612', strength: 'tb7a1c4e0' };
   function taskById(id) { return state.data.tasks.filter(function (t) { return t.id === id && t.active; })[0]; }
   function runTask() { return taskById(TASK_ID.run); }
   // ---- 深蹲／腹肌（常駐加分，同一個任務、同一則備註）：訓練頁卡片與今日頁彈窗共用同一組按鈕，左右滑動切換 ----
@@ -565,8 +565,8 @@
     enqueue('trainSet', { date: date, item: item.id, done: true, minutes: minutes, rpe: rpe, version: version, note: note });
     var rt = runTask();
     if (item.isRun && rt && minutes > 0 && !watchCardioOn(date)) saveMinutes(rt, date, minutes);
-    if (item.kind === 'strength' || item.gym) tickById(TASK_ID.strength, date, '健身房');
-    if (item.kind === 'interval') tickById(TASK_ID.hiit, date, '');
+    // every strength item counts toward the weekly 重量訓練 task, ticked from its card or from 本週一覽
+    if (item.kind === 'strength' || item.kind === 'strength-home') tickById(TASK_ID.strength, date, item.gym || item.kind === 'strength' ? '健身房' : item.day + ' 日');
   }
 
   function trainUndo(item, date) {
@@ -1053,7 +1053,6 @@
       accum.forEach(function (t) { nodes.push(accumItem(t, c, date)); });
     }
     if (!daily.length && !accum.length) nodes.push(h('p', { class: 'muted' }, '這天沒有任務。到「任務」頁新增。'));
-    nodes.push(checkinCard(date));
     return nodes;
   }
 
@@ -1318,7 +1317,6 @@
       enqueue('trainSet', { date: date, item: item, done: true, minutes: mins, rpe: 0, version: '手動', note: '' });
       if (item === 'x-cardio' && rt && !watchCardioOn(date)) saveMinutes(rt, date, Math.max(0, runMinutesOn(rt, date) - (prev ? Number(prev.minutes) || 0 : 0) + mins));
       if (item === 'x-strength') tickById(TASK_ID.strength, date, '手動');
-      if (item === 'x-interval') tickById(TASK_ID.hiit, date, '手動');
     } },
       h('p', { class: 'muted' }, '做了計畫以外的、或換天做的，在這裡補記，會自動抵掉這週對應的項目。同一天同類型只留一筆，要加總請填合計分鐘。'),
       h('label', { class: 'f', for: 'mt-date' }, '哪一天'),
@@ -1340,7 +1338,7 @@
     var date = state.trainDate, isToday = date === today(), future = date > today(), start = trainStart();
     var plan = trainPlan(date), dayPlan = plan.days.filter(function (d) { return d.date === date; })[0], st = trainStateOn(date);
     // days before today keep their unfinished items so they can still be ticked afterwards; today and later only show what is suggested
-    var menu = { started: plan.started, finished: plan.finished, week: plan.week, items: dayPlan ? dayPlan.items.filter(function (i) { return i.status !== 'missed' || date < today(); }) : [] };
+    var menu = { started: plan.started, cycle: plan.cycle, week: plan.week, items: dayPlan ? dayPlan.items.filter(function (i) { return i.status !== 'missed' || date < today(); }) : [] };
     var sum = trainingSummary(date, trainRows());
     var nodes = [
       h('div', { class: 'sticky' },
@@ -1355,8 +1353,8 @@
       nodes.push(h('p', { class: 'muted' }, '訓練計畫從 ' + start + ' 開始，這天還沒開始。'));
       if (sqCard) nodes.push(sqCard);
     } else {
-      nodes.push(h('p', { class: 'muted' }, '第 ' + menu.week + ' 週・' + (future ? '這天' : '今天') + '有哪些可以做，做了就記，沒做也沒關係。'));
-      if (menu.finished) nodes.push(h('p', { class: 'muted' }, '12 週計畫已走完，先沿用第 12 週的內容；想換新計畫再告訴我。'));
+      nodes.push(h('p', { class: 'muted' }, (menu.cycle ? '每週循環 第 ' : '第 ') + menu.week + ' 週・' + (future ? '這天' : '今天') + '有哪些可以做，做了就記，沒做也沒關係。'));
+      if (!menu.cycle && daysBetween(date, CYCLE_FROM) <= 14) nodes.push(h('p', { class: 'muted' }, md(CYCLE_FROM) + ' 起換成每週循環：重訓每週 2 次（下肢、上肢各一次），週五休息。'));
       if (dayPlan && dayPlan.rest) nodes.push(h('p', { class: 'muted' }, '這天是休假日，不排訓練；原本要做的會挪到之後。'));
       nodes.push(weekLoadCard(plan));
       nodes.push(h('div', { class: 'seg' }, TRAIN_STATES.map(function (s) {
@@ -1377,6 +1375,7 @@
       nodes.push(weekChecklistCard(plan));
       nodes.push(activitiesCard(plan));
     }
+    if (today() >= CYCLE_FROM) return nodes;   // the repeating week has no start date to choose
     var picker = h('input', { type: 'date', id: 'ts-start', value: start });
     nodes.push(h('details', { class: 'card' }, h('summary', null, '計畫設定'),
       h('label', { class: 'f', for: 'ts-start' }, '第 1 週的星期一'), picker,
@@ -1386,7 +1385,7 @@
     return nodes;
   }
 
-  // ---- 健康趨勢、每日自評、力量紀錄、目標對應、月回顧 (10/26) ----
+  // ---- 健康趨勢、力量紀錄、目標對應、月回顧 (10/26) ----
 
   function svgEl(tag, attrs) {
     var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -1469,8 +1468,7 @@
     { key: 'steps', icon: '👟', title: '步數', make: stepsBlock },
     { key: 'screen', icon: '📱', title: '手機使用時間', make: screenBlock },
     { key: 'body', icon: '⚖️', title: '體重與體脂', make: bodyBlock },
-    { key: 'diet', icon: '🍽️', title: '飲食', make: dietBlock },
-    { key: 'checkin', icon: '📝', title: '自評', make: checkinBlock }
+    { key: 'diet', icon: '🍽️', title: '飲食', make: dietBlock }
   ];
   var healthFold = LS.get('habit.healthFold', {});
 
@@ -1582,22 +1580,6 @@
     return { tag: tag.join('・'), body: body };
   }
 
-  function checkinBlock(t0) {
-    var cs = checkinSummary(dget('checkins'), t0, 7), cp = checkinSummary(dget('checkins'), addDays(t0, -7), 7), body = [];
-    if (!cs.n) body.push(h('div', { class: 'muted' }, '到「今日」頁最下面的「今日自評」記一下，10 秒就好。'));
-    else {
-      CHECKIN_METRICS.forEach(function (m) {
-        var v = cs.avg[m.key], pv = cp.avg[m.key];
-        var trend = v !== null && pv !== null ? (v - pv > 0.3 ? (m.worseHigh ? '　⚠️ 比前 7 天高' : '　▲') : v - pv < -0.3 ? (m.worseHigh ? '　▲ 比前 7 天低' : '　▼') : '') : '';
-        body.push(bar(m.label, v !== null ? v.toFixed(1) + ' / 5' + trend : '—', v === null ? 0 : v / 5));
-      });
-      Object.keys(cs.extra).forEach(function (k) { body.push(bar(k, cs.extra[k].toFixed(1) + ' / 5', cs.extra[k] / 5)); });
-      var fl = CHECKIN_FLAGS.filter(function (f) { return cs.flags[f.name]; }).map(function (f) { return f.name + ' ' + cs.flags[f.name] + ' 天'; });
-      if (fl.length) body.push(h('div', { class: 'muted' }, fl.join('・')));
-    }
-    return { tag: '近 7 天記 ' + cs.n + ' 天', body: body };
-  }
-
   // 飲食: a month at a time. The rope (good ticks against bad ticks), the garden (one plant per day), the advice, and the old bars under 看明細.
   // Pure maths lives in diet.js (dietReview, dietGarden, dietTug).
   function dietBlock(t0) {
@@ -1671,41 +1653,6 @@
         return h('span', { class: 'gd-key g' + (v < 0 ? 'm' + -v : v) }, p.emoji, h('small', null, x[1]), h('b', null, n[v] + ' 天'));
       })),
       h('div', { class: 'muted axnote' }, '每天的植物＝加分減扣分。好的食物每次 +1；飯前後運動每餐最多 +1。'));
-  }
-
-  // ---- 每日自評 ----
-
-  function setCheckin(date, key, value, extraName) {
-    var cur = Object.assign({ date: date, energy: 0, mood: 0, stress: 0, sore: 0, flags: [], extra: {} }, checkinOn(dget('checkins'), date) || {});
-    cur.flags = (cur.flags || []).slice();
-    cur.extra = Object.assign({}, cur.extra || {});
-    if (extraName) { if (value) cur.extra[extraName] = value; else delete cur.extra[extraName]; }
-    else if (key === 'flag') { var i = cur.flags.indexOf(value); if (i >= 0) cur.flags.splice(i, 1); else cur.flags.push(value); }
-    else cur[key] = value;
-    state.data.checkins = dget('checkins').filter(function (r) { return r.date !== date; }).concat([cur]);
-    enqueue('checkin', { checkin: cur });
-  }
-
-  function checkinCard(date) {
-    var cur = checkinOn(dget('checkins'), date) || { energy: 0, mood: 0, stress: 0, sore: 0, flags: [], extra: {} };
-    var filled = !!(cur.energy || cur.mood || cur.stress || cur.sore || (cur.flags || []).length || Object.keys(cur.extra || {}).length);
-    var extraNames = String((state.data.settings || {}).checkinExtra || '').split(',').filter(function (x) { return x; });
-    function scaleRow(label, low, high, value, onPick) {
-      return h('div', { class: 'scale' },
-        h('span', { class: 'sl' }, label),
-        h('div', { class: 'sbtns' }, [1, 2, 3, 4, 5].map(function (n) {
-          return h('button', { class: 'sb' + (value === n ? ' on' : ''), type: 'button', 'aria-pressed': String(value === n), 'aria-label': label + ' ' + n, onclick: function () { onPick(value === n ? 0 : n); } }, String(n));
-        })),
-        h('span', { class: 'muted se' }, low + '→' + high));
-    }
-    var open = state.checkinOpen && state.checkinOpen.date === date ? state.checkinOpen.open : !filled;
-    var box = h('details', { class: 'card', open: open },
-      h('summary', null, '今日自評' + (filled ? '（已記）' : '（約 10 秒）')),
-      CHECKIN_METRICS.map(function (m) { return scaleRow(m.label, m.low, m.high, cur[m.key] || 0, function (v) { setCheckin(date, m.key, v); }); }),
-      extraNames.map(function (nm) { return scaleRow(nm, '低', '高', (cur.extra || {})[nm] || 0, function (v) { setCheckin(date, '', v, nm); }); }),
-      h('div', { class: 'muted' }, '只是記錄，不影響完成率。累積幾週後在「健康」頁看和睡眠、運動的關係。'));
-    box.addEventListener('toggle', function () { state.checkinOpen = { date: date, open: box.open }; });
-    return box;
   }
 
   // 今天的狀態: 精神好／普通／疲勞 (shared with the 訓練 tab). 疲勞 = 低能量日.
@@ -1836,7 +1783,7 @@
 
   function reviewCard() {
     var t0 = today(), d = state.data;
-    var rev = monthReview({ tasks: d.tasks, logs: d.logs, leave: d.leave, exempts: dget('exempts'), extras: extras(), health: dget('health'), checkins: dget('checkins'), strength: dget('strength') }, monthKey(t0), t0);
+    var rev = monthReview({ tasks: d.tasks, logs: d.logs, leave: d.leave, exempts: dget('exempts'), extras: extras(), health: dget('health'), strength: dget('strength') }, monthKey(t0), t0);
     var c = rev.cur, p = rev.prev;
     function row(label, a, b) { return h('tr', null, h('td', null, label), h('td', null, a), h('td', null, b)); }
     function clock(m) { return m === null || m === undefined || isNaN(m) ? '—' : fmtClock_(m); }
@@ -1856,9 +1803,7 @@
           row('體重 kg', weight(c), weight(p)),
           row('體脂 %', fat(c), fat(p)),
           row('重量訓練（天）', String(c.strengthDays || 0), String(p.strengthDays || 0)),
-          row('Zone 2（分鐘）', String(c.zone2Min || 0), String(p.zone2Min || 0)),
-          row('自評精力', num1(c.energy), num1(p.energy)),
-          row('自評壓力', num1(c.stress), num1(p.stress)))),
+          row('Zone 2（分鐘）', String(c.zone2Min || 0), String(p.zone2Min || 0)))),
         h('div', { class: 'row', style: 'margin-top:10px' },
           h('button', { class: 'btn small', onclick: function () {
             var text = monthReviewText(rev);
@@ -1889,7 +1834,7 @@
       ['map', '🗺', '冒險地圖', '五個技能的冒險地圖，今天往前走了多少'],
       ['tasks', '🗂', '任務', '新增、修改、排序、設定核心任務'],
       ['plan', '📅', '月/季', '三大目標、月回顧、月/季規劃'],
-      ['settings', '⚙️', '設定', '連線、動畫、自評額外題目']
+      ['settings', '⚙️', '設定', '連線、動畫、同步']
     ];
     var nodes = [h('h1', null, '更多')];
     items.forEach(function (it) {
@@ -2331,13 +2276,13 @@
     var l = plan.load;
     function hm(min) { return min >= 60 ? Math.floor(min / 60) + ' 小時' + (min % 60 ? ' ' + (min % 60) + ' 分' : '') : min + ' 分'; }
     function part(done, min, std, all, unit) {
-      return Math.round(done * 10) / 10 + unit + '／最低 ' + min + unit + '・標準 ' + std + unit + (all > std ? '・全做 ' + all + unit : '');
+      return Math.round(done * 10) / 10 + unit + (min === std ? '／目標 ' + min + unit : '／最低 ' + min + unit + '・標準 ' + std + unit) + (all > std ? '・全做 ' + all + unit : '');
     }
     return h('div', { class: 'card' },
       h('div', { class: 'name' }, '這週做到哪'),
       h('div', null, '有氧 ', part(l.cardio.done, l.cardio.min, l.cardio.std, l.cardio.all, ' 分')),
       h('div', null, '力量 ', part(l.strength.done, l.strength.min, l.strength.std, l.strength.all, ' 次')),
-      h('div', { class: 'muted' }, '只是讓你知道這週還差多少，忙的週做到最低就夠。選「疲勞」，卡片會給輕鬆版。'));
+      h('div', { class: 'muted' }, '只是讓你知道這週還差多少' + (plan.cycle ? '' : '，忙的週做到最低就夠') + '。選「疲勞」，卡片會給輕鬆版。'));
   }
 
   function homeStrengthNodes(item, date, st) {
@@ -3036,15 +2981,6 @@
       };
       nodes.push(h('h2', null, '回饋'));
       nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
-    }
-    if (state.cfg && state.data) {
-      var extraIn = h('input', { type: 'text', id: 's-extra', value: (state.data.settings || {}).checkinExtra || '', maxlength: '40', placeholder: '例如：晨間狀態,專注（用逗號分隔，最多 4 個）' });
-      nodes.push(h('h2', null, '每日自評'));
-      nodes.push(h('div', { class: 'card' },
-        h('label', { class: 'f', for: 's-extra' }, '額外的 1～5 分題目（選填，只有你看得到）'), extraIn,
-        h('button', { class: 'btn small', style: 'margin-top:8px', onclick: function () {
-          api('setSetting', { key: 'checkinExtra', value: extraIn.value }).then(refresh).catch(function (e) { toast(e.network ? '需要網路' : e.message); });
-        } }, '儲存')));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
     nodes.push(usageCard());

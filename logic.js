@@ -69,7 +69,22 @@ function isCountFreq(freq) { return COUNT_FREQS.indexOf(freq) >= 0; }
 function isMinFreq(freq) { return MIN_FREQS.indexOf(freq) >= 0; }
 // Accumulating tasks (N times or N minutes per period) live in their own list, not the daily checklist.
 function isAccumFreq(freq) { return isCountFreq(freq) || isMinFreq(freq); }
-function isBonus(task) { return task.cls === '加分'; }
+// The class counts from the day it was changed: task.was = [[date, class before that date], ...] (oldest first), so moving a task between
+// 必做 and 加分 never rewrites the coins, levels and streaks of the past. Without a date: the class it has now.
+function clsOn(task, date) {
+  var was = task.was || [];
+  if (date) for (var i = 0; i < was.length; i++) if (date < was[i][0]) return was[i][1];
+  return task.cls;
+}
+function isBonus(task, date) { return clsOn(task, date) === '加分'; }
+
+// What to remember when a task goes from class `before` to `after` on `date`. A second change on the same day keeps the first note.
+function clsChange(was, before, after, date) {
+  var out = (was || []).filter(function (x) { return x[0] < date; }), same = (was || []).filter(function (x) { return x[0] === date; })[0];
+  var old = same ? same[1] : before;
+  if (old !== after) out.push([date, old]);
+  return out;
+}
 
 var DIM_ICONS = { '健康': '💪', '財商': '💰', '學習': '📖', '情緒': '💭', '工作': '💼', '娛樂': '🎮' };
 var ICON_RULES = [
@@ -148,7 +163,7 @@ function hasVcore_(idx) {
   return false;
 }
 function isRelieved(task, date, idx) {
-  if (!isFixedMust_(task)) return false;
+  if (!isFixedMust_(task, date)) return false;
   return (isLowDay(date, idx) && idx['core|' + task.id] !== true && hasCore_(idx)) ||
     (isVacDay(date, idx) && idx['vcore|' + task.id] !== true && hasVcore_(idx));
 }
@@ -217,7 +232,7 @@ function isDue(task, date, idx) {
 
 // Nag only for 必做 tasks: fixed ones always; accumulating ones once the remaining days are too few.
 function needsReminder(task, date, idx) {
-  if (isBonus(task) || !task.remind || isWaived(task, date, idx) || !isDue(task, date, idx)) return false;
+  if (isBonus(task, date) || !task.remind || isWaived(task, date, idx) || !isDue(task, date, idx)) return false;
   if (!isAccumFreq(task.freq)) return !isDone(task, date, idx);
   var p = progress(task, date, idx);
   var left = p.target - p.done, daysLeft = daysBetween(date, p.end) + 1;
@@ -226,7 +241,7 @@ function needsReminder(task, date, idx) {
   return left >= daysLeft && !isDone(task, date, idx);
 }
 
-function isFixedMust_(t) { return !isAccumFreq(t.freq) && !isBonus(t); }
+function isFixedMust_(t, date) { return !isAccumFreq(t.freq) && !isBonus(t, date); }
 
 // Completion rate of 必做 fixed tasks for one day. Leave days and days with nothing scheduled have rate null.
 function dayStats(tasks, date, idx, leave) {
@@ -234,7 +249,7 @@ function dayStats(tasks, date, idx, leave) {
   var due = 0, done = 0;
   for (var i = 0; i < tasks.length; i++) {
     var t = tasks[i];
-    if (!isFixedMust_(t) || !isScheduled(t, date) || isWaived(t, date, idx)) continue;
+    if (!isFixedMust_(t, date) || !isScheduled(t, date) || isWaived(t, date, idx)) continue;
     due++;
     if (isDone(t, date, idx)) done++;
   }
@@ -245,7 +260,7 @@ function bonusStats(tasks, date, idx) {
   var due = 0, done = 0;
   for (var i = 0; i < tasks.length; i++) {
     var t = tasks[i];
-    if (!isBonus(t) || isCounterTask(t) || isFreeBonus(t) || isAccumFreq(t.freq) || !isScheduled(t, date)) continue;
+    if (!isBonus(t, date) || isCounterTask(t) || isFreeBonus(t) || isAccumFreq(t.freq) || !isScheduled(t, date)) continue;
     due++;
     if (isDone(t, date, idx)) done++;
   }
@@ -330,7 +345,7 @@ function dimensionRates(tasks, start, end, today, idx, leave) {
     if (leave[d]) continue;
     for (var i = 0; i < tasks.length; i++) {
       var t = tasks[i];
-      if (!isFixedMust_(t) || !isScheduled(t, d) || isWaived(t, d, idx)) continue;
+      if (!isFixedMust_(t, d) || !isScheduled(t, d) || isWaived(t, d, idx)) continue;
       var o = out[t.dim] || (out[t.dim] = { due: 0, done: 0, rate: null });
       o.due++;
       if (isDone(t, d, idx)) o.done++;
@@ -368,7 +383,7 @@ function periodExtras(tasks, logs, start, end) {
     var l = logs[i], t = byId[l.taskId];
     if (l.date < start || l.date > end || !t || isCounterTask(t)) continue;  // 飲食狀態 has its own summary (dietPeriod)
     if (l.tier === '進階') out.advanced++;
-    if (isBonus(t) && !isAccumFreq(t.freq)) out.bonus++;
+    if (isBonus(t, l.date) && !isAccumFreq(t.freq)) out.bonus++;
     parseNote(l.note).forEach(function (p) {
       out.options[p.base] = (out.options[p.base] || 0) + 1;
       if (p.count > 0) out.reps[p.base] = (out.reps[p.base] || 0) + p.count;
@@ -933,7 +948,7 @@ function computeGame(data, today) {
     var sk = {};
     SKILLS.forEach(function (s) { sk[s] = { due: 0, done: 0, extra: 0 }; });
     tasks.forEach(function (t) {
-      if (!isFixedMust_(t) || !isScheduled(t, d) || isWaived(t, d, idx)) return;
+      if (!isFixedMust_(t, d) || !isScheduled(t, d) || isWaived(t, d, idx)) return;
       var s = skillOf(t);
       if (!s) return;
       sk[s].due++;
@@ -952,7 +967,7 @@ function computeGame(data, today) {
       if (runIds[t.id]) { var mins = Number(l.minutes) || 0; S.runTotal += mins; weekRunMin += mins; }
       if (/晨間/.test(t.name || '') && l.ts && parseInt(String(l.ts).slice(11, 13), 10) < 6) S.early = true;
       var s = skillOf(t);
-      if (s && (isAccumFreq(t.freq) || isBonus(t) || l.tier === '進階')) sk[s].extra++;
+      if (s && (isAccumFreq(t.freq) || isBonus(t, d) || l.tier === '進階')) sk[s].extra++;
     });
     dayTrain.forEach(function (r) {
       sk['體能'].extra++;
@@ -1036,7 +1051,7 @@ function computeGame(data, today) {
     if (perfect) {
       var bonusDue = 0, bonusDone = 0;
       tasks.forEach(function (t) {
-        if (!isBonus(t) || isCounterTask(t) || isFreeBonus(t) || isAccumFreq(t.freq) || !isScheduled(t, d)) return;
+        if (!isBonus(t, d) || isCounterTask(t) || isFreeBonus(t) || isAccumFreq(t.freq) || !isScheduled(t, d)) return;
         bonusDue++;
         if (isDone(t, d, idx)) bonusDone++;
       });

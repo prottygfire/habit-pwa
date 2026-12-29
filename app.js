@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v60';
+  var VERSION = '2026-12-29 v61';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -387,7 +387,7 @@
   function tickets() { return ticketsLeft(dget('redemptions'), dget('exempts')); }
 
   function canExempt(t, date, c) {
-    if (isAccumFreq(t.freq) || isBonus(t) || !isScheduled(t, date) || isDone(t, date, c.idx) || isExempt(t, date, c.idx) || c.leave[date]) return false;
+    if (isAccumFreq(t.freq) || isBonus(t, date) || !isScheduled(t, date) || isDone(t, date, c.idx) || isExempt(t, date, c.idx) || c.leave[date]) return false;
     var n = daysBetween(today(), date);
     return n >= -7 && n <= 14 && tickets() > 0;
   }
@@ -928,7 +928,7 @@
     var sub = [h('span', { class: 'chip dc' }, t.dim)];
     if (ex) sub.push(h('span', { class: 'chip on' }, '🎫 免責'));
     if (rel && !done) sub.push(h('span', { class: 'chip' }, '🌙 今天放過'));
-    if (isBonus(t)) sub.push(h('span', { class: 'chip' }, '加分'));
+    if (isBonus(t, date)) sub.push(h('span', { class: 'chip' }, '加分'));
     if (done && tier && tier !== '標準') sub.push(h('span', { class: 'chip on' }, tier));
     if (streak > 0) sub.push(h('span', { class: 'muted' }, '🔥' + streak + '天'));
     var nd = newHabitDay(t, date);
@@ -944,7 +944,7 @@
       else if (ledgerKindOf(t) === 'diary') openLedger('diary', date);   // an entry of at least DIARY_MIN_CHARS characters is what ticks it
       else checkTask(t, date, '標準', '');
     };
-    return h('div', { class: 'card item row ' + dimCls(t.dim) + (done ? ' done' : '') + (isBonus(t) ? ' bonus' : '') + (ex ? ' exempt' : '') + (rel && !done ? ' relieved' : '') },
+    return h('div', { class: 'card item row ' + dimCls(t.dim) + (done ? ' done' : '') + (isBonus(t, date) ? ' bonus' : '') + (ex ? ' exempt' : '') + (rel && !done ? ' relieved' : '') },
       h('button', { class: 'check' + (state.pop && state.pop.id === t.id && PREFS.anim ? ' pop' : ''), 'aria-pressed': String(done), 'aria-label': (done ? '取消完成 ' : '完成 ') + t.name, onclick: tap }, '✓'),
       state.pop && state.pop.id === t.id && state.pop.text && PREFS.anim ? h('span', { class: 'float', 'aria-hidden': 'true' }, state.pop.text) : null,
       h('div', { class: 'grow' },

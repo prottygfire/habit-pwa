@@ -1,4 +1,4 @@
-// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, budget.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
+// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, budget.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, quickstart.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
 // Pure habit logic. Single source of truth: build.py copies this to gas/Logic.gs and web/logic.js.
 // Runs in Apps Script (V8), browsers and tests. No Date.now / time zones: callers pass 'YYYY-MM-DD' and 'HH:MM'.
 //
@@ -839,6 +839,7 @@ function computeGame(data, today) {
   var chBy = groupBy_(chs, 'date'), redBy = groupBy_(reds, 'date');
   var workBy = groupBy_(data.workouts || [], 'date');
   var covHits = parseDreamCovHits(settings.dreamCov);
+  var moved = moveDays(data);
 
   var first = '';
   function lower_(d) { if (d && (!first || d < first)) first = d; }
@@ -1024,6 +1025,10 @@ function computeGame(data, today) {
       if (weekendEarly) { S.weekendRun++; addCoins(d, WEEKEND_EARLY_COINS, 'weekend', '假日早鳥：' + WEEKEND_EARLY_HOUR + ' 點前完成晨間鍛鍊'); }
       else if (d !== today) S.weekendRun = 0;
     }
+
+    // ---- 回歸獎勵: the first day of exercise after a break (see quickstart.js). Nothing is ever taken away for the break itself. ----
+    var back = returnBonus(moved, d);
+    if (back) addCoins(d, back, 'back', '歡迎回來：停了 ' + moveGap(moved, d) + ' 天後又動起來');
 
     // ---- redemptions and hidden conditions ----
     var dayReds = redBy[d] || [];
@@ -2237,7 +2242,7 @@ function isMealMoveTask_(t) {
 }
 
 // items that are not in the week's menu: what you typed in yourself, and the home interval that left the plan
-var EFFORT_MANUAL_TITLES_ = { 'home-interval': '居家徒手間歇', 'x-cardio': '手動：有氧', 'x-strength': '手動：力量', 'x-yoga': '手動：瑜珈', 'x-interval': '手動：間歇', 'x-other': '手動：其他' };
+var EFFORT_MANUAL_TITLES_ = { 'quick5': '先動 5 分鐘', 'home-interval': '居家徒手間歇', 'x-cardio': '手動：有氧', 'x-strength': '手動：力量', 'x-yoga': '手動：瑜珈', 'x-interval': '手動：間歇', 'x-other': '手動：其他' };
 
 function effortDayList_(start) {
   var out = [];
@@ -2381,7 +2386,7 @@ function trainItemKind_(item) {
   if (item === 'home-a' || item === 'home-b' || /^(strength|extra)/.test(item) || item === 'x-strength') return 'strength';
   if (item === 'yoga' || item === 'x-yoga') return 'yoga';
   if (item === 'hip') return 'hip';
-  if (item === 'x-other') return 'other';
+  if (item === 'x-other' || item === QUICK_ITEM) return 'other';   // 先動 5 分鐘 is listed, it fills no slot of the plan
   return null;
 }
 
@@ -2397,6 +2402,7 @@ function trainNum_(x) { var n = Number(x); return isFinite(n) && n > 0 ? n : 0; 
 
 function activityLabel_(a, type) {
   var src = a.source === 'watch' ? '手錶' : a.source === 'manual' ? '手動' : a.fromLog ? '動作記錄' : '打勾';
+  if (a.item === QUICK_ITEM) return '週' + TRAIN_DAY_NAMES_[weekdayOf(a.date) - 1] + ' 先動 ' + a.minutes + ' 分鐘';
   var what = a.source === 'watch' ? (type || TRAIN_KIND_NAMES_[a.kind]) : TRAIN_KIND_NAMES_[a.kind];
   if (a.also) src += '＋' + a.also;
   return '週' + TRAIN_DAY_NAMES_[weekdayOf(a.date) - 1] + ' ' + (a.minutes ? a.minutes + ' 分 ' : '') + what + '（' + src + '）';
@@ -2910,6 +2916,69 @@ function moveWeekSum(logs, date, name) {
 
 // date 那一週（週一到週日）所有深蹲紀錄的總次數
 function squatWeekSum(logs, date) { return moveWeekSum(logs, date, SQUAT_NAME); }
+
+// 先動 5 分鐘 and 回歸獎勵 (v59): make starting easy when it is cold, and make coming back after a break pleasant. Pure helpers; concatenated by build.py.
+
+var QUICK_ITEM = 'quick5';       // row in the 訓練紀錄 tab, one per day (the minutes add up)
+var QUICK_SECS = 300;
+var QUICK_MIN_SECS = 180;        // stopping early still counts from here
+var QUICK_PARTS_ = [90, 120, 90];   // warm-up, main move, finish
+// Indoor, no equipment, no jumping (quiet for the neighbours in the evening). [name, how, easier way]
+var QUICK_MOVES_ = [
+  [['原地踏步', '手臂一起擺，越踏越大步', '慢慢踏就好'], ['左右側步', '左一步、右一步，手臂往上帶', '小步就好'], ['原地抬膝', '膝蓋抬到舒服的高度', '腳跟點地就好']],
+  [['深蹲', '慢慢蹲、站起來吐氣，累了就停幾秒', '扶椅子坐下再站起來'], ['扶牆伏地挺身', '身體打直，胸口靠近牆再推開', '站近一點'], ['臀橋', '躺著把臀部推高，頂端停 1 秒', '推一半高就好'], ['站姿提踵', '踮腳停 1 秒再放下', '扶著牆做']],
+  [['貓牛式', '跟著呼吸拱背、凹背', '坐著做也可以'], ['弓箭步髖部伸展', '一邊 45 秒，換邊', '扶著椅子'], ['手臂繞圈＋擴胸', '往前往後各繞一輪', '幅度小一點']]
+];
+
+// Three moves for the seed (a different set every day; 換一組 adds 1). easy: 疲勞 day -> the easier way.
+function quickMoves(seed, easy) {
+  return QUICK_MOVES_.map(function (list, i) {
+    var m = list[Math.floor(seed / (i ? i * 2 : 1)) % list.length];
+    return { name: m[0], how: easy ? m[2] : m[1], secs: QUICK_PARTS_[i] };
+  });
+}
+
+// Which move is on after `elapsed` seconds -> {i, left (seconds of this move)}; i = 3 once all are done.
+function quickStep(elapsed) {
+  var t = 0;
+  for (var i = 0; i < QUICK_PARTS_.length; i++) {
+    t += QUICK_PARTS_[i];
+    if (elapsed < t) return { i: i, left: t - elapsed };
+  }
+  return { i: QUICK_PARTS_.length, left: 0 };
+}
+
+// Minutes to record after `secs` seconds; 0 = too short to count.
+function quickMinutes(secs) { return secs < QUICK_MIN_SECS ? 0 : Math.min(QUICK_SECS / 60, Math.floor(secs / 60)); }
+
+var RETURN_FROM = '2026-12-29';  // earlier coins stay as they were
+var RETURN_GAP_DAYS = 3;         // this many days in a row without exercise you set out to do
+var RETURN_COINS = 5;
+var MOVE_TASK_RE_ = /晨間|重量訓練|核心運動|深蹲|間歇/;
+
+// {date: true} for days with exercise you set out to do: training rows, 限時挑戰, watch sessions other than walking, and the exercise tasks.
+// Walks and 飯前／飯後運動 are left out on purpose: they go on in winter while the rest stops, so they would hide the break.
+function moveDays(data) {
+  var out = {}, ids = {};
+  (data.tasks || []).forEach(function (t) { if (MOVE_TASK_RE_.test(t.name || '')) ids[t.id] = true; });
+  (data.logs || []).forEach(function (l) { if (ids[l.taskId]) out[l.date] = true; });
+  (data.train || []).forEach(function (r) { if (r.item && String(r.item).charAt(0) !== '_') out[r.date] = true; });
+  (data.challenges || []).forEach(function (c) { if (c.result === '成功') out[c.date] = true; });
+  (data.workouts || []).forEach(function (w) { if (w.type !== '走路' && Number(w.minutes) >= 10) out[w.date] = true; });
+  return out;
+}
+
+// Days without such exercise right before `date` (0 = you moved the day before, or never yet).
+function moveGap(moved, date) {
+  var last = '';
+  for (var d in moved) if (d < date && d > last) last = d;
+  return last ? daysBetween(last, date) - 1 : 0;
+}
+
+// Coins for `date` as the first day back: 0 or RETURN_COINS.
+function returnBonus(moved, date) {
+  return date >= RETURN_FROM && moved[date] && moveGap(moved, date) >= RETURN_GAP_DAYS ? RETURN_COINS : 0;
+}
 
 // 前後端對照與同步狀態（純函式）。
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，

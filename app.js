@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v58';
+  var VERSION = '2026-12-29 v59';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -47,6 +47,7 @@
     pop: null,
     preview: null,
     challenge: LS.get('habit.challenge', null),
+    quick: LS.get('habit.quick', null),   // 先動 5 分鐘 in progress: {date, start, seed}
     place: LS.get('habit.place', '在家')
   };
 
@@ -1002,6 +1003,64 @@
       txt ? h('div', null, txt) : null, mis ? h('div', { class: 'muted' }, mis) : null, txt && !state.parked.length ? h('div', { class: 'muted' }, '點一下立刻重試') : null);
   }
 
+  // ---- 先動 5 分鐘 (quickstart.js): one tap and a countdown leads through three indoor moves. The hard part in winter is starting, so there is nothing to choose. ----
+  var quickTimer = null, quickLock = null;
+  function quickElapsed() { return Math.floor((Date.now() - state.quick.start) / 1000); }
+  function setQuick(q) {
+    state.quick = q; LS.set('habit.quick', q);
+    // keep the screen on while it runs, where the phone allows it
+    if (q && navigator.wakeLock) navigator.wakeLock.request('screen').then(function (l) { if (state.quick) quickLock = l; else l.release(); }).catch(function () { /* not allowed: the countdown still works */ });
+    if (!q && quickLock) { quickLock.release(); quickLock = null; }
+    render();
+  }
+  function quickSeed() { return daysBetween('2026-01-01', today()) + (state.quickShift || 0); }
+  function quickTick() {
+    if (quickTimer) return;
+    var at = quickStep(quickElapsed()).i;
+    quickTimer = setInterval(function () {
+      if (!state.quick) { clearInterval(quickTimer); quickTimer = null; return; }
+      var s = quickStep(quickElapsed()), el = document.getElementById('qk-timer');
+      if (s.i !== at) { at = s.i; buzz(); if (PREFS.sound) beep(); if (state.tab === 'today') render(); return; }
+      if (el) el.textContent = fmtTime(s.left);
+    }, 1000);
+  }
+  function quickFinish() {
+    var mins = quickMinutes(quickElapsed()), date = state.quick.date, prev = trainOn(QUICK_ITEM, date), g0 = game().coins.earned;
+    if (mins) {
+      var row = { minutes: Math.min(600, (prev ? Number(prev.minutes) || 0 : 0) + mins), rpe: 0, version: '標準', note: '' };
+      setTrainLocal(QUICK_ITEM, date, row);
+      enqueue('trainSet', Object.assign({ date: date, item: QUICK_ITEM, done: true }, row));
+      var got = game().coins.earned - g0;
+      state.pop = { id: '', text: '', confetti: true };
+      toast('動了 ' + mins + ' 分鐘，做得好！' + (got > 0 ? '　+' + got + ' 星幣' : ''));
+    } else toast('先休息也沒關係，滿 ' + QUICK_MIN_SECS / 60 + ' 分鐘才會記錄');
+    setQuick(null);
+  }
+  function quickCard(date) {
+    var q = state.quick;
+    if (q && q.date !== date) { q = state.quick = null; LS.set('habit.quick', null); }   // left over from another day
+    var easy = trainStateOn(date) === '疲勞';
+    if (q) {
+      var s = quickStep(quickElapsed()), moves = quickMoves(q.seed, easy), m = moves[s.i];
+      quickTick();
+      return h('div', { class: 'card challenge quick' }, h('div', { class: 'name' }, '🔥 先動 5 分鐘'),
+        m ? h('div', null, h('div', { class: 'qk-move' }, (s.i + 1) + '/3　' + m.name), h('div', { class: 'muted' }, m.how), h('div', { id: 'qk-timer', class: 'timer', 'aria-live': 'off' }, fmtTime(s.left)),
+          moves[s.i + 1] ? h('div', { class: 'muted' }, '接下來：' + moves[s.i + 1].name) : null) : h('div', { class: 'qk-move' }, '5 分鐘到了！身體熱了就接著練，想停也已經算有做。'),
+        h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: 'btn grow' + (m ? '' : ' primary'), type: 'button', onclick: quickFinish }, m ? '先停在這裡' : '記下來'),
+          m ? null : h('button', { class: 'btn', type: 'button', onclick: function () { quickFinish(); goTab('train'); } }, '記下來，接著練'),
+          h('button', { class: 'btn', type: 'button', onclick: function () { setQuick(null); } }, '不記錄')));
+    }
+    var done = trainOn(QUICK_ITEM, date), moved = moveDays(gameData()), gap = moved[date] ? 0 : moveGap(moved, date);
+    var start = h('button', { class: 'btn' + (moved[date] ? ' small' : ' primary grow'), type: 'button', onclick: function () { setQuick({ date: date, start: Date.now(), seed: quickSeed() }); } }, done ? '再動 5 分鐘' : '🔥 先動 5 分鐘');
+    if (moved[date]) return h('div', { class: 'card row quick' }, h('span', { class: 'grow muted' }, done ? '✓ 今天先動了 ' + done.minutes + ' 分鐘' : '✓ 今天已經運動過了'), start);
+    return h('div', { class: 'card quick' },
+      gap >= RETURN_GAP_DAYS ? h('div', null, h('b', null, '👋 歡迎回來'), '　今天動一下就多 ' + RETURN_COINS + ' 星幣') : h('div', null, '天氣冷，先動 5 分鐘就好，做完想停就停。'),
+      h('div', { class: 'muted' }, quickMoves(quickSeed(), easy).map(function (x) { return x.name; }).join(' → ') + '（室內、不用器材、不用跳）'),
+      h('div', { class: 'row', style: 'margin-top:8px' }, start,
+        h('button', { class: 'btn', type: 'button', onclick: function () { state.quickShift = (state.quickShift || 0) + 1; render(); } }, '換一組')));
+  }
+
   function renderToday() {
     var ban = syncBannerNode();
     return (ban ? [ban] : []).concat(renderTodayHabits(), roadmapTodayCard() || []);
@@ -1045,6 +1104,7 @@
     } else if (daysBetween(date, today()) <= GRACE_DAYS && !onLeave) {
       nodes.push(h('p', { class: 'muted' }, '這天可以補登：補的點數和當天打勾完全一樣。'));
     }
+    if (isToday && !onLeave) { var qk = quickCard(date); nodes.splice(qk.classList.contains('row') ? 2 : 1, 0, qk); }   // on top until you have moved today, then one line under the summary
     if (onLeave) nodes.push(h('p', { class: 'muted' }, '請假日不提醒，也不計入完成率。'));
     if (!onLeave) nodes.push(dayStateBar(date));
     groupBySlot(daily, c, date, nodes);
@@ -3266,6 +3326,7 @@
     var c = ctx(), early = c.tasks.filter(function (t) { return /晨間/.test(t.name || '') && isScheduled(t, today()); })[0];
     if (weekdayOf(today()) >= 6 && early && !isDone(early, today(), c.idx) && new Date().getHours() < WEEKEND_EARLY_HOUR) {
       lines.push(h('div', { class: 'li muted' }, '☀️ 假日早鳥：' + WEEKEND_EARLY_HOUR + ' 點前完成晨間鍛鍊 +' + WEEKEND_EARLY_COINS + ' ⭐'));
+      lines.push(h('div', { class: 'li muted' }, '👋 回歸獎勵：停了 ' + RETURN_GAP_DAYS + ' 天以上，再開始運動的第一天 +' + RETURN_COINS + ' ⭐（走路與飯前飯後運動不算）'));
     }
     var box = h('div', { id: 'launch', class: 'launch', role: 'status', onclick: closeLaunch }, h('div', { class: 'launchbox' }, h('b', null, '今天的訓練'), lines));
     function closeLaunch() { if (box.parentNode) box.parentNode.removeChild(box); }

@@ -1,6 +1,6 @@
 {
  "體能": {
-  "image": "map_fitness.webp",
+  "image": "map_fitness.avif",
   "w": 1024,
   "h": 1536,
   "goal": "山頂",
@@ -93,7 +93,7 @@
    }
   ],
   "ch2": {
-   "image": "map_fitness_2.webp",
+   "image": "map_fitness_2.avif",
    "w": 1024,
    "h": 1536,
    "goal": "熔岩核心",
@@ -192,7 +192,7 @@
   }
  },
  "健康": {
-  "image": "map_health.webp",
+  "image": "map_health.avif",
   "w": 1024,
   "h": 1536,
   "goal": "泉水",
@@ -285,7 +285,7 @@
    }
   ],
   "ch2": {
-   "image": "map_health_2.webp",
+   "image": "map_health_2.avif",
    "w": 1024,
    "h": 1536,
    "goal": "發光泉眼",
@@ -384,7 +384,7 @@
   }
  },
  "財商": {
-  "image": "map_finance.webp",
+  "image": "map_finance.avif",
   "w": 1024,
   "h": 1536,
   "goal": "城門",
@@ -477,7 +477,7 @@
    }
   ],
   "ch2": {
-   "image": "map_finance_2.webp",
+   "image": "map_finance_2.avif",
    "w": 1024,
    "h": 1536,
    "goal": "王宮金庫",
@@ -576,7 +576,7 @@
   }
  },
  "學習": {
-  "image": "map_learning.webp",
+  "image": "map_learning.avif",
   "w": 1024,
   "h": 1536,
   "goal": "塔頂",
@@ -669,7 +669,7 @@
    }
   ],
   "ch2": {
-   "image": "map_learning_2.webp",
+   "image": "map_learning_2.avif",
    "w": 1024,
    "h": 1536,
    "goal": "巨大星盤",
@@ -768,7 +768,7 @@
   }
  },
  "關係": {
-  "image": "map_relation.webp",
+  "image": "map_relation.avif",
   "w": 1024,
   "h": 1536,
   "goal": "湖心",
@@ -861,7 +861,7 @@
    }
   ],
   "ch2": {
-   "image": "map_relation_2.webp",
+   "image": "map_relation_2.avif",
    "w": 1024,
    "h": 1536,
    "goal": "集會大廳",
@@ -960,7 +960,7 @@
   }
  },
  "world": {
-  "image": "map_world.webp",
+  "image": "map_world.avif",
   "w": 1024,
   "h": 1536,
   "entries": {

@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v56';
+  var VERSION = '2026-12-29 v57';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -181,13 +181,14 @@
   }
 
   // quiet = background poll: draw again only when the server data really differs from what is on screen.
-  function refresh(quiet) {
+  // force = 立即同步: the backend also skips its own cached copy of the tabs that hardly change.
+  function refresh(quiet, force) {
     if (!state.cfg) { render(); return Promise.resolve(); }
     var stale = false, changed = true;
     return flush().then(function () {
       if (state.queue.length) return;
       var seq = state.mutations, t0 = Date.now();
-      return api('bootstrap').then(function (res) {
+      return api('bootstrap', force ? { force: true } : {}).then(function (res) {
         // You may have ticked something while this request was on its way: the answer was read before that change, so applying it
         // would put the task back to unchecked. Drop it and sync again once the new change has been sent.
         if (state.mutations !== seq || state.queue.length || flushing) { stale = true; return; }
@@ -201,14 +202,14 @@
         state.rev++;
         LS.set('habit.data', state.data);
         sync.apiLevel = res.apiLevel; sync.apiSeen = true;
-        loadInfo = { rows: (res.logs || []).length, ms: Date.now() - t0, at: Date.now() }; LS.set('habit.loadInfo', loadInfo);
+        loadInfo = { rows: (res.logs || []).length, ms: Date.now() - t0, at: Date.now(), srv: res.ms, batch: res.batch }; LS.set('habit.loadInfo', loadInfo);
         syncOk();
       });
     }).catch(function (e) {
       if (e.unauthorized) { toast('暗號不正確，請到設定重新輸入'); state.tab = 'settings'; }
       else if (!e.network && !e.transient) toast(e.message);
       else { changed = false; setSyncErr(syncErrOf(e)); }
-    }).then(function () { if (quiet === true && !changed && !stale) return; render(); celebrate(); if (stale) setTimeout(refresh, 600); else if (state.data && state.cfg && state.tab !== 'ledger') loadLedger(); });
+    }).then(function () { if (quiet === true && !changed && !stale) return; render(); celebrate(); if (stale) setTimeout(refresh, 600); });   // the 記錄 data (another spreadsheet) loads when that page or 「記一筆」 opens
   }
 
   function enqueue(action, payload) {
@@ -803,7 +804,7 @@
   function quickLedger() { var lg = state.data && state.data.ledger; return lg && lg.categories ? lg : null; }
   function quickNotReady() {
     loadLedger();
-    return modalShell('記一筆', h('div', null, h('p', { class: 'muted' }, '記錄資料還在載入（或要連上網），稍等一下再點一次「記一筆」。'),
+    return modalShell('記一筆', h('div', { id: 'quickwait' }, h('p', { class: 'muted' }, '記錄資料載入中，好了會自動出現（需要網路）。'),
       h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉')));
   }
   function quickSeg(values, current, onPick) {
@@ -2020,7 +2021,11 @@
       LS.set('habit.data', state.data);
     }).catch(function (e) {
       if (!e.network) state.data.ledger = { enabled: false, error: e.message };
-    }).then(function () { state.ledgerLoading = false; if (state.tab === 'ledger') render(); });
+    }).then(function () {
+      state.ledgerLoading = false;
+      if (state.tab === 'ledger') render();
+      else if (document.getElementById('quickwait') && quickLedger()) redrawModal();
+    });
   }
 
   // Tick the habit task that matches (記帳, 記餐費, 日記) once its entry is saved.
@@ -3044,12 +3049,12 @@
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
     nodes.push(usageCard());
     var ls = loadStatus(loadInfo ? loadInfo.rows : undefined, loadInfo ? loadInfo.ms : undefined);
-    nodes.push(h('p', { class: 'muted', style: ls.warn ? 'color:#E8830C;font-weight:600' : '' }, ls.text + (loadInfo ? '・上次重抓 ' + hhmm(loadInfo.at) : '')));
+    nodes.push(h('p', { class: 'muted', style: ls.warn ? 'color:#E8830C;font-weight:600' : '' }, ls.text + (loadInfo ? (loadInfo.srv >= 0 ? '（後端 ' + loadInfo.srv + '，' + (loadInfo.batch ? '一次讀取' : '逐頁讀取') + '）' : '') + '・上次重抓 ' + hhmm(loadInfo.at) : '')));
     nodes.push(h('p', { class: 'muted' }, '後端 API 級別：' + (sync.apiSeen ? (sync.apiLevel >= 0 ? 'L' + sync.apiLevel : '沒有回報') : '還沒連線') + '（前端需要 L' + API_LEVEL + '）・上次同步成功：' + (sync.lastOk ? hhmm(sync.lastOk) : '沒有紀錄')));
     if (state.cfg) {
       nodes.push(h('p', { class: 'muted' }, '尚未送出的打卡：' + state.queue.length + ' 筆'));
       nodes.push(h('div', { class: 'row' },
-        h('button', { class: 'btn', onclick: function () { toast('同步中…'); refresh(); } }, '立即同步'),
+        h('button', { class: 'btn', onclick: function () { toast('同步中…'); refresh(false, true); } }, '立即同步'),
         h('button', { class: 'btn danger', onclick: function () {
           var unsent = state.queue.length + state.parked.length;
           if (!confirm('清除這支手機上的設定與暫存？雲端資料不會被刪除。' + (unsent ? '\n⚠ 還有 ' + unsent + ' 筆沒送出的紀錄會一起消失。' : ''))) return;

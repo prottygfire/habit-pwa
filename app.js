@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v55';
+  var VERSION = '2026-12-29 v56';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -33,6 +33,7 @@
     data: LS.get('habit.data', null),
     dreams: LS.get('habit.dreams', null),
     queue: LS.get('habit.queue', []),
+    parked: LS.get('habit.parked', []),   // changes that kept failing: listed on the settings page until you retry or delete them
     mutations: 0,   // bumped by every local change; a sync answer that started before the latest change is stale
     tab: 'today',
     date: localDate(new Date()),
@@ -117,7 +118,7 @@
   }
 
   // Server-side hiccups (lock timeout while another job writes the sheet, quota, overload): the request is fine, so keep it queued and try again.
-  var TRANSIENT_ERROR = /lock|timeout|timed out|too many|try again|quota|server error|overload|service invoked|backend|暫時|逾時|忙碌/i;
+  var TRANSIENT_ERROR = /lock|timeout|timed out|too many|try again|quota|server error|overload|service invoked|service error|unavailable|backend|暫時|逾時|忙碌/i;
   var retryTimer = null;
   function retryFlushLater() {
     if (retryTimer) return;
@@ -143,7 +144,7 @@
     else if (nu) { var v = document.getElementById('view'); if (v) v.insertBefore(nu, v.firstChild); }
   }
   function syncOk() { sync.lastOk = Date.now(); LS.set('habit.syncOk', sync.lastOk); setSyncErr(''); }
-  function syncErrOf(e) { return e.network ? (e.message || '連不上伺服器') : e.transient ? (e.message === '伺服器回應太慢' ? e.message : '伺服器暫時忙碌') : ''; }
+  function syncErrOf(e) { return e.network ? (e.message || '連不上伺服器') : e.transient ? (e.message === '伺服器回應太慢' ? e.message : '伺服器暫時忙碌') : '伺服器回報錯誤：' + e.message; }
 
   var flushing = false, flushingSince = 0;
   function flush() {
@@ -160,11 +161,16 @@
       });
     }
     return next().then(syncOk).catch(function (e) {
-      if (e.network || e.transient) { setSyncErr(syncErrOf(e)); retryFlushLater(); return; }   // nothing is dropped: the check-in stays queued and goes out on the next try
-      if (e.unauthorized) { toast('暗號不正確，請到設定重新輸入'); state.tab = 'settings'; return; }
-      state.queue.shift();
+      var op = state.queue[0], verdict = sendVerdict(e, op || {}, Date.now());
+      if (verdict === 'auth') { toast('暗號不正確，請到設定重新輸入'); state.tab = 'settings'; return; }
+      if (op && !e.network && !e.transient) { op.tries = (op.tries || 0) + 1; op.failedAt = op.failedAt || Date.now(); op.err = e.message; }
+      if (verdict === 'park') {   // out of the way of the changes behind it, but never thrown away
+        state.parked.push(state.queue.shift());
+        LS.set('habit.parked', state.parked);
+        setSyncErr('');
+      } else setSyncErr(syncErrOf(e));
       LS.set('habit.queue', state.queue);
-      toast('有一筆沒送出：' + e.message);
+      retryFlushLater();   // nothing is dropped: whatever is queued goes out on the next try
     }).then(function () { flushing = false; updateSyncBanner(); });
   }
 
@@ -988,11 +994,11 @@
   // 今日頁頂端：只在「有沒送出的紀錄、同步失敗、後端不是最新版」時出現；點一下立刻重試
   function syncBannerNode() {
     if (!state.cfg) return null;
-    var txt = syncBannerText(overdueOps(state.queue, Date.now()), sync.lastOk ? hhmm(sync.lastOk) : '', sync.err);
+    var txt = syncBannerText(overdueOps(state.queue, Date.now()), sync.lastOk ? hhmm(sync.lastOk) : '', sync.err, state.parked.length);
     var mis = sync.apiSeen && apiMismatch(sync.apiLevel) ? apiMismatchText(sync.apiLevel) : '';
     if (!txt && !mis) return null;
-    return h('button', { id: 'syncbanner', class: 'card sync-banner', type: 'button', onclick: function () { toast('重試中…'); refresh(false); } },
-      txt ? h('div', null, txt) : null, mis ? h('div', { class: 'muted' }, mis) : null, txt ? h('div', { class: 'muted' }, '點一下立刻重試') : null);
+    return h('button', { id: 'syncbanner', class: 'card sync-banner', type: 'button', onclick: function () { if (state.parked.length) { goTab('settings'); return; } toast('重試中…'); refresh(false); } },
+      txt ? h('div', null, txt) : null, mis ? h('div', { class: 'muted' }, mis) : null, txt && !state.parked.length ? h('div', { class: 'muted' }, '點一下立刻重試') : null);
   }
 
   function renderToday() {
@@ -2503,7 +2509,7 @@
         var next = c.streak < 7 ? 7 : c.streak < 14 ? 14 : c.streak < 30 ? 30 : 0;
         return h('div', { style: 'margin:6px 0' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, c.icon || '•'), c.name + '　連續 ', h('b', null, c.streak), ' 天（最長 ' + c.best + '）',
           next ? h('span', { class: 'muted' }, '・再 ' + (next - c.streak) + ' 天到 ' + next + ' 天') : null);
-      }), h('div', { class: 'muted' }, '當天沒記這項、而且當天有打卡，才算乾淨的一天。')));
+      }), h('div', { class: 'muted' }, '依飲食紀錄計算：當天至少記兩餐、而且都沒有這項，才算乾淨的一天；熬夜看就寢打勾（1 點前入睡）。沒記錄的日子不算、也不會中斷。')));
     }
     badgeWall(g).forEach(function (n) { nodes.push(n); });
     return nodes;
@@ -2980,6 +2986,30 @@
       h('button', { class: 'btn small danger', type: 'button', style: 'margin-top:8px', onclick: function () { if (!confirm('清除頁面使用次數？')) return; LS.set('habit.usage', {}); render(); } }, '清除'));
   }
 
+  // Changes that kept failing (see sendVerdict): nothing leaves this list unless you say so.
+  function parkedCard() {
+    var names = {};
+    ((state.data && state.data.tasks) || []).forEach(function (t) { names[t.id] = t.name; });
+    function save() { LS.set('habit.parked', state.parked); LS.set('habit.queue', state.queue); }
+    function retry(ops) {   // same id as before, so the backend skips one that did get through
+      ops.forEach(function (op) { state.queue.push({ action: op.action, payload: op.payload, id: op.id, t: Date.now() }); });
+      state.parked = state.parked.filter(function (op) { return ops.indexOf(op) < 0; });
+      state.mutations++; save(); toast('重送中…'); render(); refresh();
+    }
+    return h('div', { class: 'card', id: 'parked' },
+      h('b', null, '沒送出的紀錄（' + state.parked.length + ' 筆）'),
+      h('div', { class: 'muted' }, '試了很多次都沒成功，所以雲端還沒有這些紀錄。可以重送，或確定不要再刪除。'),
+      state.parked.map(function (op) {
+        return h('div', { style: 'margin-top:10px' }, h('div', null, opText(op, names[(op.payload || {}).taskId] || '')), h('div', { class: 'muted' }, op.err || ''),
+          h('div', { class: 'row' }, h('button', { class: 'btn small primary', type: 'button', onclick: function () { retry([op]); } }, '重送'),
+            h('button', { class: 'btn small', type: 'button', onclick: function () {
+              if (!confirm('刪除這筆沒送出的紀錄？刪了就找不回來。')) return;
+              state.parked = state.parked.filter(function (x) { return x !== op; }); save(); render();
+            } }, '刪除')));
+      }),
+      state.parked.length > 1 ? h('button', { class: 'btn small', type: 'button', style: 'margin-top:10px', onclick: function () { retry(state.parked.slice()); } }, '全部重送') : null);
+  }
+
   function renderSettings() {
     var cfg = state.cfg || { url: '', secret: '' };
     var form = h('form', { class: 'card', onsubmit: function (ev) {
@@ -2994,7 +3024,7 @@
       h('label', { class: 'f', for: 's-secret' }, '暗號（APP_SECRET，只存在這支手機）'),
       h('input', { type: 'password', id: 's-secret', name: 'secret', value: cfg.secret, required: true, autocomplete: 'off' }),
       h('button', { class: 'btn primary', type: 'submit', style: 'margin-top:12px;width:100%' }, '儲存並同步'));
-    var nodes = [h('h1', null, state.cfg ? '設定' : '第一次使用：連接你的資料庫'), form];
+    var nodes = [h('h1', null, state.cfg ? '設定' : '第一次使用：連接你的資料庫'), state.parked.length ? parkedCard() : null, form].filter(Boolean);
     if (state.cfg) {
       var sw = function (key, label, hint) {
         return h('label', { class: 'row f' }, h('input', { type: 'checkbox', checked: !!PREFS[key], onchange: function (ev) { PREFS[key] = ev.target.checked; savePrefs(); } }), h('span', null, ' ' + label, h('span', { class: 'muted' }, hint ? '　' + hint : '')));
@@ -3021,8 +3051,9 @@
       nodes.push(h('div', { class: 'row' },
         h('button', { class: 'btn', onclick: function () { toast('同步中…'); refresh(); } }, '立即同步'),
         h('button', { class: 'btn danger', onclick: function () {
-          if (!confirm('清除這支手機上的設定與暫存？雲端資料不會被刪除。')) return;
-          ['habit.cfg', 'habit.data', 'habit.queue'].forEach(function (k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
+          var unsent = state.queue.length + state.parked.length;
+          if (!confirm('清除這支手機上的設定與暫存？雲端資料不會被刪除。' + (unsent ? '\n⚠ 還有 ' + unsent + ' 筆沒送出的紀錄會一起消失。' : ''))) return;
+          ['habit.cfg', 'habit.data', 'habit.queue', 'habit.parked'].forEach(function (k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
           location.reload();
         } }, '清除本機資料')));
     }

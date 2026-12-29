@@ -799,6 +799,30 @@ function emptyGame_(today) {
   };
 }
 
+// ---- 乾淨天數 ----
+// The 扣分紀錄 tab got its last row on 2026-11-01: from the next day the meal tasks record the same things, so the days are read from there
+// (before this, no new rows meant every day looked clean). 熬夜 follows the 就寢 task, which the watch ticks from the time you fell asleep.
+var CLEAN_FROM_DIET = '2026-11-02';
+var CLEAN_FOOD_ = { '炸物': '🍟', '飲酒': '🍷', '含糖飲料': '🥤', '甜點': '🍩' };
+var CLEAN_MIN_MEALS = 2;
+
+// -> 'slip' | 'clean' | '' (unknown: the day neither counts nor breaks the streak). dayLogs: the logs of day d.
+function cleanDayOf_(name, tasks, dayLogs, d, today, idx) {
+  if (CLEAN_FOOD_[name]) {
+    var day = dietDay(tasks, dayLogs, d);
+    if (!day) return '';
+    if (day.counts[CLEAN_FOOD_[name]] > 0) return 'slip';
+    return day.logged.length >= CLEAN_MIN_MEALS && d !== today ? 'clean' : '';   // today is not over yet
+  }
+  if (name === '熬夜') {
+    var bed = tasks.filter(function (t) { return t.active && /就寢/.test(t.name || ''); })[0];
+    if (!bed || !dayLogs.length) return '';
+    if (isDone(bed, d, idx)) return 'clean';
+    return daysBetween(d, today) > GRACE_DAYS ? 'slip' : '';   // the watch data for last night may still be on its way
+  }
+  return '';
+}
+
 function computeGame(data, today) {
   var tasks = data.tasks || [], logs = data.logs || [], train = data.train || [], leaveArr = data.leave || [];
   var slips = data.slips || [], items = data.slipItems || [], reds = data.redemptions || [], chs = data.challenges || [];
@@ -975,8 +999,9 @@ function computeGame(data, today) {
       var slipIds = {};
       (slipsBy[d] || []).forEach(function (r) { slipIds[r.item] = true; });
       activeItems.forEach(function (i) {
-        if (slipIds[i.id]) cleanStreak[i.id] = 0;
-        else if (active) { cleanStreak[i.id]++; if (cleanStreak[i.id] > cleanBest[i.id]) cleanBest[i.id] = cleanStreak[i.id]; }
+        var day = d < CLEAN_FROM_DIET ? (active ? 'clean' : '') : cleanDayOf_(i.name, tasks, dayLogs, d, today, idx);
+        if (slipIds[i.id] || day === 'slip') cleanStreak[i.id] = 0;
+        else if (day === 'clean') { cleanStreak[i.id]++; if (cleanStreak[i.id] > cleanBest[i.id]) cleanBest[i.id] = cleanStreak[i.id]; }
       });
       var mx = 0;
       activeItems.forEach(function (i) { if (cleanStreak[i.id] > mx) mx = cleanStreak[i.id]; });
@@ -2212,6 +2237,7 @@ function monthAutoStats(data, ym) {
     var t = byId[l.taskId];
     if (!t) return;
     var name = t.name || '';
+    if (dietMealOf(t) && dietCounts(l.note)['🍷'] > 0) addDates_(days['飲酒'], l.date);   // the 扣分紀錄 tab stopped on 2026-11-01
     if (t.freq === 'weekly_min' && /跑|Zone 2/.test(name)) addDates_(days['有氧'], l.date);
     if (/重量訓練/.test(name)) addDates_(days['重訓'], l.date);
     if (name === '閱讀') addDates_(days['閱讀（天）'], l.date);
@@ -2938,7 +2964,9 @@ function apiMismatchText(backendLevel) {
 
 // 今日頁頂端的同步橫幅文字；沒事（沒有未送出、也沒有同步失敗）回空字串，橫幅就不出現
 // queued：待送筆數；lastOkLabel：上次成功的時間（例如 '14:05'，沒有就空字串）；err：目前的失敗原因（沒有就空字串）
-function syncBannerText(queued, lastOkLabel, err) {
+// parked：重試多次仍失敗、移到「沒送出的紀錄」的筆數（到設定頁處理）
+function syncBannerText(queued, lastOkLabel, err, parked) {
+  if (parked > 0) return '⚠ ' + parked + ' 筆紀錄沒送出，點這裡處理' + (queued > 0 ? '（另有 ' + queued + ' 筆還在重試）' : '');
   if (!(queued > 0) && !err) return '';
   var ok = lastOkLabel ? '最後成功 ' + lastOkLabel : '還沒成功同步過';
   if (queued > 0) return '⚠ ' + queued + ' 筆還沒同步' + (err ? '（' + err + '）' : '') + '・' + ok;
@@ -2970,6 +2998,27 @@ function overdueOps(queue, now) {
 // 送出動作卡住就放掉旗標：flushing 超過 maxMs 還沒結束，視為卡死（網路請求有逾時，正常不會到這裡，這是最後一道保險）
 function flushStuck(flushing, since, now, maxMs) {
   return !!flushing && now - since > (maxMs || 90000);
+}
+
+// 送出失敗怎麼處理。以前認不得的錯誤訊息一律當成永久失敗、那筆紀錄直接丟掉；Google 的暫時故障有很多種寫法（中英文都有），
+// 所以認不得的一律先留著重送。'auth'＝暗號不對；'retry'＝留在佇列；'park'＝試了夠多次也夠久，移到「沒送出的紀錄」由使用者決定，不讓它一直擋住後面的紀錄。
+// err: {network, transient, unauthorized}；op: 佇列那一筆（tries＝認不得的錯誤次數、failedAt＝第一次失敗的毫秒）
+var PARK_TRIES = 5;
+var PARK_AFTER_MS = 5 * 60000;
+function sendVerdict(err, op, now) {
+  if (err.unauthorized) return 'auth';
+  if (err.network || err.transient) return 'retry';
+  return (op.tries || 0) >= PARK_TRIES && now - (op.failedAt || now) >= PARK_AFTER_MS ? 'park' : 'retry';
+}
+
+// 「沒送出的紀錄」清單裡一筆的說明。taskName：任務名稱（查不到就空字串）
+var OP_NAMES_ = { toggle: '打勾', setMinutes: '分鐘數', setLeave: '請假', trainSet: '訓練', strength: '力量紀錄', challenge: '限時挑戰', checkin: '每日自評',
+  exempt: '免責券', unexempt: '取消免責券', moveTask: '任務排序', workoutType: '運動類型更正' };
+function opText(op, taskName) {
+  var p = op.payload || {}, date = p.date || (p.entry && p.entry.date) || (p.challenge && p.challenge.date) || (p.checkin && p.checkin.date) || '';
+  var name = op.action === 'toggle' && p.done === false ? '取消打勾' : OP_NAMES_[op.action] || op.action;
+  var what = taskName || (p.entry && p.entry.move) || (p.challenge && p.challenge.move) || '';
+  return (date ? date.slice(5).replace('-', '/') + ' ' : '') + name + (what ? '：' + what : '') + (op.action === 'setMinutes' ? ' ' + p.minutes + ' 分' : '');
 }
 
 // 新的一筆佇列紀錄用的唯一代號：後端用它擋掉「逾時後重送」造成的重複寫入

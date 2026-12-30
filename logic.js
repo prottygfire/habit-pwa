@@ -3076,6 +3076,12 @@ function syncDoneText(added, watchAt, now) {
   return '✓ 已同步。手錶資料到 ' + label + '（每小時上傳一次）';
 }
 
+// 設定頁：上一次 ↻ 叫手機上傳花了多久、時間花在哪一段（毫秒）。手機＝全部扣掉後端與載入，含讀手錶資料與傳送。
+function phoneSyncText(i) {
+  function s(ms) { return Math.round(Math.max(0, ms) / 100) / 10 + ' 秒'; }
+  return '上次 ' + s(i.total) + '：手機讀取與傳送 ' + s(i.total - i.load - i.save - i.auto) + '・寫入 ' + s(i.save) + '・自動打卡 ' + s(i.auto) + '・載入 ' + s(i.load);
+}
+
 // 背景重抓資料：取得焦點／回到畫面要距上次成功抓取至少 3 分鐘；畫面開著時每分鐘檢查一次，要至少 5 分鐘。
 // lastOk（毫秒）沒有或是 0 ＝從沒成功過，馬上抓。自己打勾的改動是先在手機上生效的，不受這個限制。
 var REFRESH_FOCUS_MS = 3 * 60000;

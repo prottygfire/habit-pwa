@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-30 v63';
+  var VERSION = '2026-12-30 v64';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -216,7 +216,9 @@
   }
 
   // Opens the 健康同步 app (v1.9+, SyncNowActivity), which uploads the watch data at once and closes itself.
-  var PHONE_SYNC_URL = 'intent://now#Intent;scheme=habitsync;package=tw.personal.healthsync;end', PHONE_SYNC_WAITS = [8000, 12000, 20000];
+  var PHONE_SYNC_URL = 'intent://now#Intent;scheme=habitsync;package=tw.personal.healthsync;end', PHONE_SYNC_MAX_MS = 50000;
+  var phoneSyncInfo = LS.get('habit.phoneSyncInfo', null);   // how long the last one took: {total, load, save, auto} in ms, shown in 設定
+  function unsavedText() { return state.tab !== 'ledger' && typedIn && typedIn.isConnected && typedIn.value; }
   // 右下角常駐的同步按鈕：先送出排隊的紀錄，再重抓全部資料，最後說結果。
   var syncBusy = false, typedIn = null;   // typedIn = the last box typed in; a redraw would empty it (記錄 keeps its own drafts)
   document.getElementById('view').addEventListener('input', function (ev) {
@@ -224,24 +226,30 @@
   });
   function syncNow() {
     if (syncBusy || !state.cfg) return;
-    if (state.tab !== 'ledger' && typedIn && typedIn.isConnected && typedIn.value) { toast('有還沒儲存的內容，先儲存再同步'); return; }
+    if (unsavedText()) { toast('有還沒儲存的內容，先儲存再同步'); return; }
     var btn = document.getElementById('syncbtn'), t0 = Date.now(), seen = {};
     dget('workouts').forEach(function (w) { seen[w.start + '|' + w.rawType] = true; });
     syncBusy = true; btn.classList.add('busy'); btn.setAttribute('aria-busy', 'true');
-    var phone = PREFS.phoneSync && /Android/i.test(navigator.userAgent), asked = today() + ' ' + hhmm(t0);
-    toast(phone ? '已請手機上傳手錶資料，約 10～50 秒…' : '同步中…');
+    var phone = PREFS.phoneSync && /Android/i.test(navigator.userAgent), stamp = null, t1 = t0;
+    toast(phone ? '已請手機上傳手錶資料，好了會通知你…' : '同步中…');
     if (phone) location.href = PHONE_SYNC_URL;   // must happen inside the tap, or the browser refuses to open the other app
-    // The phone needs a moment to read and send: look again until the backend has a newer upload time.
-    function pull(waits) {
-      return refresh(waits.length < PHONE_SYNC_WAITS.length, true).then(function () {
-        if (!phone || watchAt >= asked || !waits.length) return;
-        return new Promise(function (done) { setTimeout(done, waits[0]); }).then(function () { return pull(waits.slice(1)); });
-      });
+    // Ask only "is the upload finished?" about once a second (a tiny answer), and load everything once, right after it is.
+    function wait(ms) { return new Promise(function (done) { setTimeout(done, ms); }); }
+    function arrived() {
+      return wait(1000).then(function () { return api('syncStamp'); }).then(function (r) {
+        if (r.stamp && r.stamp.ago !== null && r.stamp.ago < Date.now() - t0) stamp = r.stamp;   // finished after the tap
+      }, function (e) { if (e.unauthorized) throw e; }).then(function () { if (!stamp && Date.now() - t0 < PHONE_SYNC_MAX_MS) return arrived(); });
     }
-    pull(PHONE_SYNC_WAITS).then(function () {
+    (phone ? flush().then(arrived).catch(function () { /* the load below reports it */ }) : Promise.resolve()).then(function () {
+      if (phone && unsavedText()) { toast('手錶資料好了，先儲存內容再按一次 ↻'); return 'typing'; }
+      t1 = Date.now();
+      return refresh(phone, true);
+    }).then(function (r) {
+      if (r === 'typing') return;
+      if (stamp) { phoneSyncInfo = { total: Date.now() - t0, load: Date.now() - t1, save: stamp.save, auto: stamp.auto }; LS.set('habit.phoneSyncInfo', phoneSyncInfo); if (state.tab === 'settings') render(); }
       if (loadInfo && loadInfo.at >= t0) {
         var added = dget('workouts').filter(function (w) { return !seen[w.start + '|' + w.rawType]; }).length;
-        if (phone && watchAt < asked) toast('手機還沒傳上來，等一下再按一次 ↻');
+        if (phone && !stamp) toast('手機還沒傳上來，等一下再按一次 ↻');
         else toast(syncDoneText(added, watchAt, today() + ' ' + hhmm(Date.now())));
       } else if (sync.err) toast('同步失敗：' + sync.err);
       else if (state.parked.length || state.queue.length) toast('還有紀錄沒送出，稍後會自動重試');
@@ -3153,7 +3161,7 @@
       };
       nodes.push(h('h2', null, '回饋'));
       nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
-      if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開')));
+      if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開'), phoneSyncInfo ? h('div', { class: 'muted' }, phoneSyncText(phoneSyncInfo)) : null));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
     nodes.push(usageCard());

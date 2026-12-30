@@ -3062,6 +3062,20 @@ function syncBannerText(queued, lastOkLabel, err, parked) {
   return '⚠ ' + err + '・顯示的是上次的資料（' + ok + '）';
 }
 
+// 同步按鈕按完的提示。手錶的運動要等手機「健康同步」App 上傳（每小時一次）才會進試算表，所以一併說資料到幾點。
+// added = 這次多出來的運動筆數；watchAt = 後端記的最後上傳時間；now 同格式 'YYYY-MM-DD HH:mm'
+var WATCH_LATE_MIN = 180;
+function syncDoneText(added, watchAt, now) {
+  if (added > 0) return '✓ 已同步，新增 ' + added + ' 筆手錶運動';
+  var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+  var a = m.exec(watchAt || ''), b = m.exec(now || '');
+  if (!a || !b) return '✓ 已同步';
+  function ms(x) { return Date.UTC(+x[1], x[2] - 1, +x[3], +x[4], +x[5]); }
+  var label = (watchAt.slice(0, 10) === now.slice(0, 10) ? '' : +a[2] + '/' + +a[3] + ' ') + a[4] + ':' + a[5];
+  if (ms(b) - ms(a) > WATCH_LATE_MIN * 60000) return '✓ 已同步，但手錶資料停在 ' + label + '。請開「健康同步」App 按「2. 立即同步一次」';
+  return '✓ 已同步。手錶資料到 ' + label + '（每小時上傳一次）';
+}
+
 // 背景重抓資料：取得焦點／回到畫面要距上次成功抓取至少 3 分鐘；畫面開著時每分鐘檢查一次，要至少 5 分鐘。
 // lastOk（毫秒）沒有或是 0 ＝從沒成功過，馬上抓。自己打勾的改動是先在手機上生效的，不受這個限制。
 var REFRESH_FOCUS_MS = 3 * 60000;

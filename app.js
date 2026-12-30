@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-29 v62';
+  var VERSION = '2026-12-30 v63';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -21,7 +21,7 @@
   };
 
   // Animation, vibration and sound switches. Animations ignore the system "reduce motion" setting on purpose.
-  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true }, LS.get('habit.prefs', {}));
+  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false }, LS.get('habit.prefs', {}));
   function savePrefs() { LS.set('habit.prefs', PREFS); }
 
   function localDate(d) {
@@ -129,6 +129,7 @@
   // 同步狀態：上次成功的時間（存手機上）、目前的失敗原因、後端回報的 API 級別
   var sync = { lastOk: LS.get('habit.syncOk', 0) || 0, err: '', apiLevel: undefined, apiSeen: false };
   var loadInfo = LS.get('habit.loadInfo', null);   // 上次成功重抓：{rows 紀錄列數, ms 載入毫秒, at 時間}，設定頁監看資料量用
+  var watchAt = '';   // when the phone last sent watch data, told by the backend
   function hhmm(ms) { var d = new Date(ms); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
   function setSyncErr(err) {
     if (sync.err === err) return;
@@ -204,6 +205,7 @@
         LS.set('habit.data', state.data);
         sync.apiLevel = res.apiLevel; sync.apiSeen = true;
         loadInfo = { rows: (res.logs || []).length, ms: Date.now() - t0, at: Date.now(), srv: res.ms, batch: res.batch }; LS.set('habit.loadInfo', loadInfo);
+        watchAt = res.watchAt || '';
         syncOk();
       });
     }).catch(function (e) {
@@ -212,6 +214,40 @@
       else { changed = false; setSyncErr(syncErrOf(e)); }
     }).then(function () { if (quiet === true && !changed && !stale) return; render(); celebrate(); if (stale) setTimeout(refresh, 600); });   // the 記錄 data (another spreadsheet) loads when that page or 「記一筆」 opens
   }
+
+  // Opens the 健康同步 app (v1.9+, SyncNowActivity), which uploads the watch data at once and closes itself.
+  var PHONE_SYNC_URL = 'intent://now#Intent;scheme=habitsync;package=tw.personal.healthsync;end', PHONE_SYNC_WAITS = [8000, 12000, 20000];
+  // 右下角常駐的同步按鈕：先送出排隊的紀錄，再重抓全部資料，最後說結果。
+  var syncBusy = false, typedIn = null;   // typedIn = the last box typed in; a redraw would empty it (記錄 keeps its own drafts)
+  document.getElementById('view').addEventListener('input', function (ev) {
+    typedIn = ev.target.matches('textarea,input:not([type=checkbox]):not([type=radio]):not([type=range])') ? ev.target : null;
+  });
+  function syncNow() {
+    if (syncBusy || !state.cfg) return;
+    if (state.tab !== 'ledger' && typedIn && typedIn.isConnected && typedIn.value) { toast('有還沒儲存的內容，先儲存再同步'); return; }
+    var btn = document.getElementById('syncbtn'), t0 = Date.now(), seen = {};
+    dget('workouts').forEach(function (w) { seen[w.start + '|' + w.rawType] = true; });
+    syncBusy = true; btn.classList.add('busy'); btn.setAttribute('aria-busy', 'true');
+    var phone = PREFS.phoneSync && /Android/i.test(navigator.userAgent), asked = today() + ' ' + hhmm(t0);
+    toast(phone ? '已請手機上傳手錶資料，約 10～50 秒…' : '同步中…');
+    if (phone) location.href = PHONE_SYNC_URL;   // must happen inside the tap, or the browser refuses to open the other app
+    // The phone needs a moment to read and send: look again until the backend has a newer upload time.
+    function pull(waits) {
+      return refresh(waits.length < PHONE_SYNC_WAITS.length, true).then(function () {
+        if (!phone || watchAt >= asked || !waits.length) return;
+        return new Promise(function (done) { setTimeout(done, waits[0]); }).then(function () { return pull(waits.slice(1)); });
+      });
+    }
+    pull(PHONE_SYNC_WAITS).then(function () {
+      if (loadInfo && loadInfo.at >= t0) {
+        var added = dget('workouts').filter(function (w) { return !seen[w.start + '|' + w.rawType]; }).length;
+        if (phone && watchAt < asked) toast('手機還沒傳上來，等一下再按一次 ↻');
+        else toast(syncDoneText(added, watchAt, today() + ' ' + hhmm(Date.now())));
+      } else if (sync.err) toast('同步失敗：' + sync.err);
+      else if (state.parked.length || state.queue.length) toast('還有紀錄沒送出，稍後會自動重試');
+    }).then(function () { syncBusy = false; btn.classList.remove('busy'); btn.removeAttribute('aria-busy'); });
+  }
+  document.getElementById('syncbtn').addEventListener('click', syncNow);
 
   function enqueue(action, payload) {
     state.mutations++;
@@ -282,6 +318,9 @@
 
   function pct(r) { return r === null || r === undefined ? '—' : Math.round(r * 100) + '%'; }
   function dimCls(d) { return 'd' + DIMS.indexOf(d); }
+  // 必做 and 加分 get their own background and label wherever a task is listed
+  function clsName(t, date) { return isBonus(t, date) ? ' bonus' : ' must'; }
+  function clsChip(t, date) { return isBonus(t, date) ? h('span', { class: 'chip cls-bonus' }, '加分') : h('span', { class: 'chip cls-must' }, '必做'); }
   function nameLine(t) { return h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, iconOf(t)), t.name); }
   function hasOptions(t) { return !!(t.options && t.options.length); }
 
@@ -925,10 +964,9 @@
     var done = isDone(t, date, c.idx), tier = tierOn(t, date, c.idx), note = noteOn(t, date, c.idx);
     var streak = taskStreak(t, date, c.idx, c.leave);
     var tiered = !!(t.tierUp || t.tierDown), ex = isExempt(t, date, c.idx), rel = isRelieved(t, date, c.idx);
-    var sub = [h('span', { class: 'chip dc' }, t.dim)];
+    var sub = [clsChip(t, date), h('span', { class: 'chip dc' }, t.dim)];
     if (ex) sub.push(h('span', { class: 'chip on' }, '🎫 免責'));
     if (rel && !done) sub.push(h('span', { class: 'chip' }, '🌙 今天放過'));
-    if (isBonus(t, date)) sub.push(h('span', { class: 'chip' }, '加分'));
     if (done && tier && tier !== '標準') sub.push(h('span', { class: 'chip on' }, tier));
     if (streak > 0) sub.push(h('span', { class: 'muted' }, '🔥' + streak + '天'));
     var nd = newHabitDay(t, date);
@@ -944,7 +982,7 @@
       else if (ledgerKindOf(t) === 'diary') openLedger('diary', date);   // an entry of at least DIARY_MIN_CHARS characters is what ticks it
       else checkTask(t, date, '標準', '');
     };
-    return h('div', { class: 'card item row ' + dimCls(t.dim) + (done ? ' done' : '') + (isBonus(t, date) ? ' bonus' : '') + (ex ? ' exempt' : '') + (rel && !done ? ' relieved' : '') },
+    return h('div', { class: 'card item row ' + dimCls(t.dim) + (done ? ' done' : '') + clsName(t, date) + (ex ? ' exempt' : '') + (rel && !done ? ' relieved' : '') },
       h('button', { class: 'check' + (state.pop && state.pop.id === t.id && PREFS.anim ? ' pop' : ''), 'aria-pressed': String(done), 'aria-label': (done ? '取消完成 ' : '完成 ') + t.name, onclick: tap }, '✓'),
       state.pop && state.pop.id === t.id && state.pop.text && PREFS.anim ? h('span', { class: 'float', 'aria-hidden': 'true' }, state.pop.text) : null,
       h('div', { class: 'grow' },
@@ -976,11 +1014,11 @@
     } else {
       action = h('button', { class: 'btn small' + (doneToday ? ' primary' : ''), onclick: function () { if (doneToday) uncheckTask(t, date); else checkTask(t, date, '標準', ''); } }, doneToday ? '今天已記 ✓' : '＋今天');
     }
-    return h('div', { class: 'card ' + dimCls(t.dim) },
+    return h('div', { class: 'card ' + dimCls(t.dim) + clsName(t, date) },
       h('div', { class: 'row' },
         h('div', { class: 'grow' },
           nameLine(t),
-          h('div', null, h('span', { class: 'chip dc' }, t.dim), h('span', { class: 'muted' }, '本' + UNIT[t.freq] + ' ' + p.done + '/' + p.target + unit + (streak > 0 ? ' 🔥' + streak + UNIT[t.freq] : ''))),
+          h('div', null, clsChip(t, date), h('span', { class: 'chip dc' }, t.dim), h('span', { class: 'muted' }, '本' + UNIT[t.freq] + ' ' + p.done + '/' + p.target + unit + (streak > 0 ? ' 🔥' + streak + UNIT[t.freq] : ''))),
           cue ? h('div', { class: 'muted' }, '📍 ' + cue) : null),
         action),
       h('div', { class: 'bar', style: 'margin-top:8px' }, h('i', { style: 'width:' + Math.round(Math.min(1, p.done / p.target) * 100) + '%' })));
@@ -2892,9 +2930,9 @@
     {
       var extras = (hasOptions(t) ? '・' + (t.options.length - (isCounterTask(t) ? 1 : 0)) + ' 個選項' : '') + (t.tierUp || t.tierDown ? '・有進階/最低' : '');
       function move(dir) { moveTaskLocal(t, dir); }
-      return (h('div', { class: 'card item ' + dimCls(t.dim) + (t.active ? '' : ' inactive') },
+      return (h('div', { class: 'card item ' + dimCls(t.dim) + clsName(t) + (t.active ? '' : ' inactive') },
         h('div', null, nameLine(t),
-          h('div', null, h('span', { class: 'chip dc' }, t.dim), h('span', { class: 'chip' + (isBonus(t) ? '' : ' on') }, t.cls || '必做'), skillOf(t) ? h('span', { class: 'chip' }, '技能 ' + skillOf(t)) : null,
+          h('div', null, clsChip(t), h('span', { class: 'chip dc' }, t.dim), skillOf(t) ? h('span', { class: 'chip' }, '技能 ' + skillOf(t)) : null,
             h('span', { class: 'muted' }, freqText(t) + (t.slot !== '不限' ? '・' + t.slot : '') + (t.remind ? '・提醒' : '') + extras + (t.active ? '' : '・已暫停')))),
         h('div', { class: 'row', style: 'margin-top:8px' },
           h('button', { class: 'btn small', 'aria-label': t.name + ' 往前移', disabled: i === 0, onclick: function () { move(-1); } }, '▲'),
@@ -3115,6 +3153,7 @@
       };
       nodes.push(h('h2', null, '回饋'));
       nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
+      if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開')));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
     nodes.push(usageCard());
@@ -3340,6 +3379,7 @@
       b.classList.toggle('on', b.getAttribute('data-tab') === navTabOf(tab));
       b.disabled = !state.cfg;
     });
+    document.getElementById('syncbtn').hidden = !state.cfg || !!state.editing;   // editing a task: a redraw would lose what was typed
     renderModal();
     navSync();
     if (state.pop) { if (state.pop.confetti) confetti(); if (PREFS.anim) buzz(); beep(); state.pop = null; }

@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2027-01-02 v65';
+  var VERSION = '2027-01-02 v66';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -21,7 +21,7 @@
   };
 
   // Animation, vibration and sound switches. Animations ignore the system "reduce motion" setting on purpose.
-  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false, eventPop: true }, LS.get('habit.prefs', {}));
+  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false, eventPop: true, eventDock: true }, LS.get('habit.prefs', {}));
   function savePrefs() { LS.set('habit.prefs', PREFS); }
 
   function localDate(d) {
@@ -410,7 +410,6 @@
   // Banners for what is new since this phone last looked. The first run only records the current state.
   function celebrate() {
     if (!state.data || !state.data.tasks) return;
-    setTimeout(evAuto, 0);
     var g = game(), seen = LS.get('habit.seen', null);
     var cur = { ach: g.achievements.filter(function (a) { return a.unlocked; }).map(function (a) { return a.id; }), levels: {} };
     SKILLS.forEach(function (s) { cur.levels[s] = g.skills[s].level; });
@@ -967,7 +966,7 @@
     host.textContent = '';
     host.dataset.key = key;
     var c = ctx();
-    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'winter' ? winterModal() : m.type === 'evflash' ? flashModal() : m.type === 'evdone' ? flashDoneModal(m) : m.type === 'evnews' ? newsModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
+    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'winter' ? winterModal() : m.type === 'evflash' ? flashModal(m) : m.type === 'evdone' ? flashDoneModal(m) : m.type === 'evnews' ? newsModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
     var first = host.querySelector('input,button');
     if (first) first.focus();
   }
@@ -1185,104 +1184,125 @@
   function evSeen(key) { return LS.get('habit.evSeen', []).indexOf(key) >= 0; }
   function evMark(key) { if (!evSeen(key)) LS.set('habit.evSeen', LS.get('habit.evSeen', []).concat([key]).slice(-60)); }
 
+  // 快閃：先抽好存在手機，直到換一個、做完或換時段；整段時間都能做，不用先加入
   function flashOffer() {
-    if (!state.data || !state.data.tasks) return null;
-    var ix = evIx(), part = evPartNow(nowMins()), key = 'f:' + today() + ':' + part, sh = state.flashShift;
-    return evFlashOffer(ix, today(), { mins: nowMins(), library: dget('library'), state: trainStateOn(today()), shift: sh && sh.key === key ? sh.n : 0 });
+    if (!state.data || !state.data.tasks || today() < EV_FROM) return null;
+    var ix = evIx(), part = evPartNow(nowMins()), key = 'f:' + today() + ':' + part, late = nowMins() >= EV_LATE;
+    if (!part || ix.done[key]) return null;
+    var s = LS.get('habit.evFlash', null);
+    if (s && s.key === key && s.late === late && s.o) return s.o;
+    return drawFlash(key, late, s && s.key === key ? s.skip : []);
   }
-  function flashActive() {
-    var rows = dget('events'), done = {}, out = null;
-    rows.forEach(function (r) { if (r.kind === 'done') done[r.key] = true; });
-    rows.forEach(function (r) { if (r.kind === 'join' && r.key.charAt(0) === 'f' && !done[r.key] && evInfo(r).until > Date.now()) out = r; });
-    return out;
+  function drawFlash(key, late, skip) {
+    var o = evFlashOffer(evIx(), today(), { mins: nowMins(), library: dget('library'), state: trainStateOn(today()), skip: skip });
+    if (o && dget('library').length) LS.set('habit.evFlash', { key: key, late: late, skip: skip.slice(-60), o: o });
+    return o;
   }
-  function flashView(tpl, info) {
-    if (info.k === 'mv') {
-      var lib = dget('library').filter(function (r) { return r.move === info.n; })[0] || {};
-      return { icon: '💥', title: info.n + ' ' + info.a + ' ' + info.u, how: '做得到多少算多少，' + info.m + ' 分鐘內完成就好。', help: challengeHelp({ move: info.n, howto: lib.howto, links: lib.links, images: lib.images }) };
-    }
-    if (info.k === 'task') {
-      var t = state.data.tasks.filter(function (x) { return x.id === info.id; })[0];
-      return { icon: t ? iconOf(t) : '🎯', title: t ? t.name : info.n, how: info.m + ' 分鐘內把它勾掉就完成，會自動判定。', task: t };
-    }
-    var x = evTap(tpl) || ['', '⚡', '快閃', '', 0];
-    return { icon: x[1], title: x[2], how: x[3] };
+  function swapFlash() {
+    var s = LS.get('habit.evFlash', null), o = flashOffer();
+    if (o) drawFlash(o.key, nowMins() >= EV_LATE, (s && s.key === o.key ? s.skip : []).concat([o.info.n]));
+    buzz(); redrawModal();
   }
-  function openFlash() { state.modal = { type: 'evflash', task: { id: 'evflash' }, date: today() }; renderModal(); }
-  function joinFlash(o) {
+  function flashLeft() { var d = new Date(), e = new Date(d); e.setHours(evPartNow(nowMins()) === 'a' ? 18 : 24, 0, 0, 0); return Math.max(0, Math.ceil((e - d) / 1000)); }
+  function clockText(s) { var hh = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (hh ? hh + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (x < 10 ? '0' : '') + x; }
+  function leftShort(s) { return s >= 3600 ? '剩' + Math.floor(s / 3600) + '時' : '剩' + Math.max(1, Math.ceil(s / 60)) + '分'; }
+  var FLASH_ICON = { '下肢': '🦵', '上肢': '💪', '核心': '🔥', '核心肌群': '🔥', '有氧': '🏃', '髖部放鬆': '🧘', '辦公室': '🪑' };
+  function flashView(o) {
+    var lib = dget('library').filter(function (r) { return r.move === o.info.n; })[0] || {};
+    return { icon: FLASH_ICON[o.info.t] || '💥', title: o.info.n + ' ' + o.info.a + ' ' + o.info.u, help: challengeHelp({ move: o.info.n, howto: lib.howto, links: lib.links, images: lib.images }) };
+  }
+  // the loud version is for a flash that jumps out by itself; opening it from its icon stays calm
+  function openFlash(loud) {
+    state.modal = { type: 'evflash', task: { id: 'evflash' }, date: today(), loud: loud === true };
+    renderModal();
+    if (loud === true) { if (PREFS.vibrate && navigator.vibrate) { try { navigator.vibrate([70, 50, 70, 50, 160]); } catch (e) { /* not supported */ } } beep(); }
+  }
+  function finishFlash(o) {
+    var ym = today().slice(0, 7), before = evAlbumState(evIx(), ym), coins = evFlashCoins(o.key);
     state.modal = null;
-    evSend(o.key, 'join', o.tpl, Object.assign({}, o.info, { until: Date.now() + o.info.m * 60000 }));
-    setTimeout(function () { window.scrollTo(0, 0); }, 80);   // after the browser has kept its place under the new card
-  }
-  function finishFlash(row) {
-    var ym = today().slice(0, 7), before = evAlbumState(evIx(), ym), coins = evFlashCoins(row.key);
-    state.modal = null;
+    if (!evIx().join[o.key]) evSend(o.key, 'join', o.tpl, o.info);
     state.pop = { id: '', text: '', confetti: true };
-    evSend(row.key, 'done', row.tpl, null);
+    evSend(o.key, 'done', o.tpl, null);
     var after = evAlbumState(evIx(), ym), piece = after.n > before.n ? after.items[after.open[after.n - 1]] : '';
-    state.modal = { type: 'evdone', task: { id: row.key }, date: today(), coins: coins, piece: piece, album: after };
+    state.modal = { type: 'evdone', task: { id: o.key }, date: today(), coins: coins, piece: piece, album: after };
     renderModal();
   }
-  // a flash that asks for one of your tasks finishes by itself once the task is ticked
-  function evAuto() {
-    if (!state.data || !state.data.tasks) return;
-    var a = flashActive(), info = a && evInfo(a);
-    if (!a || info.k !== 'task' || state.modal) return;
-    var t = state.data.tasks.filter(function (x) { return x.id === info.id; })[0];
-    if (t && isDone(t, a.key.slice(2, 12), ctx().idx)) finishFlash(a);
+  // full-screen stage: dark background, turning rays, the card in the middle
+  function burstShell(label, loud, body) {
+    return h('div', { class: 'overlay evstage' + (PREFS.anim ? ' move' : '') + (loud ? ' loud' : ''), onclick: function (ev) { if (ev.target === ev.currentTarget) closeModal(); } },
+      h('div', { class: 'evrays', 'aria-hidden': 'true' }),
+      h('div', { class: 'evbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': label }, body));
   }
-
-  var evTimer = null;
-  function evTicker() {
-    if (evTimer) return;
-    evTimer = setInterval(function () {
-      var el = document.getElementById('ev-timer'), a = flashActive();
-      if (!a) { clearInterval(evTimer); evTimer = null; if (el) render(); return; }
-      evAuto();
-      if (el) el.textContent = fmtTime(Math.max(0, Math.ceil((evInfo(a).until - Date.now()) / 1000)));
-    }, 1000);
-  }
-  function flashCard(a) {
-    var info = evInfo(a), v = flashView(a.tpl, info);
-    evTicker();
-    return h('div', { class: 'card evflash' },
-      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'evtag' }, '⚡ 快閃進行中'), h('div', { class: 'name' }, v.icon + ' ' + v.title)), h('div', { id: 'ev-timer', class: 'evtime' }, fmtTime(Math.max(0, Math.ceil((info.until - Date.now()) / 1000))))),
-      h('div', { class: 'muted' }, v.how),
-      v.help && v.help.length ? h('details', null, h('summary', null, '怎麼做'), v.help) : null,
-      h('div', { class: 'row', style: 'margin-top:8px' },
-        info.k === 'task' ? h('span', { class: 'grow muted' }, '勾掉下面的任務就會自動完成') : h('button', { class: 'btn primary grow', type: 'button', onclick: function () { finishFlash(a); } }, '完成了')));
-  }
-  function flashModal() {
+  setInterval(function () {
+    var el = document.getElementById('ev-timer');
+    if (el) el.textContent = clockText(flashLeft());
+  }, 1000);
+  function flashModal(m) {
     var o = flashOffer();
     if (!o) return modalShell('快閃', h('div', null, h('p', { class: 'muted' }, '這一個已經過去了，下一個很快就來。'), h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
-    var v = flashView(o.tpl, o.info);
-    return modalShell('⚡ 快閃！', h('div', { class: 'evpop' },
-      h('div', { class: 'evbig' + (PREFS.anim ? ' in' : ''), 'aria-hidden': 'true' }, v.icon),
-      h('div', { class: 'evtitle' }, v.title), h('p', null, v.how),
+    var v = flashView(o);
+    return burstShell('快閃', m.loud, [
+      h('div', { class: 'evribbon' }, '⚡ 快閃挑戰 ⚡'),
+      h('div', { class: 'evclock' }, '剩 ', h('b', { id: 'ev-timer' }, clockText(flashLeft()))),
+      h('div', { class: 'evbig', 'aria-hidden': 'true' }, v.icon),
+      h('div', { class: 'evtitle' }, v.title),
+      h('div', { class: 'evgift' }, h('span', { 'aria-hidden': 'true' }, '🎁'), ' 完成才揭曉'),
       v.help && v.help.length ? h('details', null, h('summary', null, '怎麼做'), v.help) : null,
-      h('p', { class: 'muted' }, '按「加入」後有 ' + o.info.m + ' 分鐘。獎勵：❓（完成才揭曉）'),
-      h('button', { class: 'btn primary', type: 'button', style: 'width:100%', onclick: function () { joinFlash(o); } }, '加入'),
-      h('div', { class: 'row', style: 'margin-top:8px' },
-        h('button', { class: 'btn grow', type: 'button', onclick: function () { var s = state.flashShift; state.flashShift = { key: o.key, n: (s && s.key === o.key ? s.n : 0) + 1 }; redrawModal(); } }, '🎲 換一個'),
-        h('button', { class: 'btn grow', type: 'button', onclick: closeModal }, '這次略過'))));
+      h('button', { class: 'btn primary evgo', type: 'button', onclick: function () { finishFlash(o); } }, '做完了，開獎！'),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'btn grow', type: 'button', onclick: swapFlash }, '🎲 換一個'),
+        h('button', { class: 'btn grow', type: 'button', onclick: closeModal }, '先收起來')),
+      h('p', { class: 'muted' }, '時間內隨時都能做，不做也沒關係。收起來後點下方的 ⚡ 再打開。')]);
   }
   function flashDoneModal(m) {
     var al = m.album;
-    return modalShell('完成！', h('div', { class: 'evpop' },
-      h('div', { class: 'evbig' + (PREFS.anim ? ' in' : ''), 'aria-hidden': 'true' }, m.piece || '⭐'),
+    return burstShell('完成', true, [
+      h('div', { class: 'evribbon' }, '🎉 完成！'),
+      h('div', { class: 'evbig', 'aria-hidden': 'true' }, m.piece || '⭐'),
       h('div', { class: 'evtitle' }, '+' + m.coins + ' 星幣' + (m.coins >= 6 ? '　大獎！' : '')),
       h('p', { class: 'muted' }, m.piece ? '收集冊「' + al.name + '」翻開新的一格（' + al.n + '/' + al.items.length + '）' : '這個月的收集冊已經全部翻開了'),
-      h('button', { class: 'btn primary', type: 'button', style: 'width:100%', onclick: closeModal }, '收下')));
+      h('button', { class: 'btn primary evgo', type: 'button', onclick: closeModal }, '收下')]);
+  }
+
+  // ---- icons above the tab bar: what is on right now ----
+  function openEvent(t) { state.modal = { type: 'evnews', task: { id: t }, date: today(), ev: t }; renderModal(); }
+  function renderDock(tab) {
+    var box = document.getElementById('evdock'), keep = box.scrollLeft, items = [];
+    box.textContent = '';
+    if (state.cfg && state.data && state.data.tasks && !state.editing && tab !== 'settings' && PREFS.eventDock && today() >= EV_FROM) {
+      if (flashOffer()) items.push({ icon: '⚡', text: leftShort(flashLeft()), name: '快閃', hot: true, go: openFlash });
+      ['w', 'e', 'm', 's'].forEach(function (t) {
+        var e = evCurrent(t);
+        if (!e) return;
+        var text, icon = t === 's' ? evTripOf(e.key).icon : t === 'm' ? '🔳' : evMetric(e.tpl).icon;
+        if (!e.joined) text = '可參加';
+        else if (t === 's') { var s = evTripState(evIx(), e.row), nx = s.steps.filter(function (x) { return !x.date; })[0]; text = nx ? s.n + '/' + nx.at : '抵達'; }
+        else if (t === 'm') text = evBoardState(evIx(), e.row).cells.filter(function (c) { return c.at; }).length + '/9';
+        else { var w = evWeekState(evIx(), e.row), n = w.g.filter(function (x, i) { return !w.hit[i]; })[0]; text = n ? w.n + '/' + n : '✓'; }
+        items.push({ icon: icon, text: text, name: EV_KIND[t] + '活動 ' + evTitle(t, e), fresh: !e.joined && !evSeen('dot' + e.key), go: function () { evMark('dot' + e.key); openEvent(t); } });
+      });
+    }
+    items.forEach(function (x) {
+      box.appendChild(h('button', { type: 'button', class: 'evico' + (x.hot ? ' hot' + (PREFS.anim ? ' move' : '') : ''), 'aria-label': x.name + ' ' + x.text, onclick: function () { x.go(); } },
+        h('span', { class: 'i', 'aria-hidden': 'true' }, x.icon), h('span', { class: 't' }, x.text), x.fresh ? h('span', { class: 'dot', 'aria-hidden': 'true' }) : null));
+    });
+    box.hidden = !items.length;
+    box.scrollLeft = keep;
   }
 
   // ---- the longer ones: season trip, month board, week jar, weekend ----
+  function swapOf(key) { var x = LS.get('habit.evSwap', {}); return x[key] || 0; }
+  function swapBtn(t, e) {
+    if (e.joined || (t !== 'w' && t !== 'e')) return null;
+    return h('button', { class: 'btn', type: 'button', style: 'width:100%;margin-top:8px', onclick: function () { var x = {}; x[e.key] = swapOf(e.key) + 1; LS.set('habit.evSwap', Object.assign(LS.get('habit.evSwap', {}), x)); render(); if (state.modal) redrawModal(); } }, '🎲 換一個');
+  }
   function evCurrent(t) {
     var d = today(), wk = evMonday(d), key = t === 's' ? 's:' + evQuarter(d) : t === 'm' ? 'm:' + monthKey(d) : t === 'w' ? 'w:' + wk : 'e:' + addDays(wk, 4);
     if (t === 'e' && weekdayOf(d) < 5) return null;
     if ((t === 'w' || t === 'e') && wk < '2027-01-04') return null;
     var ix = evIx(), row = ix.join[key];
     if (row) return { key: key, tpl: row.tpl, row: row, joined: true };
-    var o = t === 's' ? evTripOffer(d) : t === 'm' ? evBoardOffer(ix, monthKey(d)) : t === 'w' ? evWeekOffer(ix, wk) : evEndOffer(ix, addDays(wk, 4));
+    var o = t === 's' ? evTripOffer(d) : t === 'm' ? evBoardOffer(ix, monthKey(d)) : t === 'w' ? evWeekOffer(ix, wk, swapOf(key)) : evEndOffer(ix, addDays(wk, 4), swapOf(key));
     return o ? { key: key, tpl: o.tpl, info: o.info, row: { key: key, kind: 'join', tpl: o.tpl, info: JSON.stringify(o.info) }, joined: false } : null;
   }
   function daysLeftText(end) { var n = daysBetween(today(), end); return n <= 0 ? '今天結束' : '還有 ' + n + ' 天'; }
@@ -1329,7 +1349,7 @@
   function newsModal(m) {
     var e = evCurrent(m.ev);
     if (!e) return modalShell('活動', h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉'));
-    return modalShell('🎪 ' + EV_KIND[m.ev] + '活動', h('div', null, h('div', { class: 'evtitle' }, evTitle(m.ev, e)), evBody(m.ev, e), joinBtn(e),
+    return modalShell('🎪 ' + EV_KIND[m.ev] + '活動', h('div', null, h('div', { class: 'evtitle' }, evTitle(m.ev, e)), evBody(m.ev, e), joinBtn(e), swapBtn(m.ev, e),
       h('button', { class: 'btn', type: 'button', style: 'width:100%;margin-top:8px', onclick: closeModal }, e.joined ? '關閉' : '先不用')));
   }
 
@@ -1341,9 +1361,8 @@
     if (fresh && !ix.join['d:' + today()] && !state.queue.length) { var lucky = evLuckyOffer(ix, today()); if (lucky) evSend(lucky.key, 'join', lucky.tpl, null); }
     if (!fresh || !PREFS.eventPop || state.tab !== 'today' || state.date !== today() || state.modal || state.editing || state.challenge || (state.quick && state.quick.start) || unsavedText()) return;
     if (document.getElementById('launch')) { setTimeout(evPopup, 1500); return; }
-    if (flashActive()) return;
     var o = flashOffer();
-    if (o && !evSeen(o.key)) { evMark(o.key); openFlash(); return; }
+    if (o && !evSeen(o.key)) { evMark(o.key); openFlash(true); return; }
     if (Date.now() - evNewsAt < 30 * 60000) return;
     var t = ['s', 'm', 'w', 'e'].filter(function (x) { var e = evCurrent(x); return e && !e.joined && !evSeen(e.key); })[0];
     if (!t) return;
@@ -1359,32 +1378,21 @@
   // 今日頁：進行中的快閃＋一張小卡
   function evToday() {
     if (today() < EV_FROM) return [];
-    var a = flashActive(), o = a ? null : flashOffer(), l = luckyNow(), g = game(), chips = [];
-    if (o) chips.push(h('button', { class: 'chip evchip hot', type: 'button', onclick: openFlash }, '⚡ 有快閃'));
-    ['w', 'e', 'm', 's'].forEach(function (t) {
-      var e = evCurrent(t), txt;
-      if (!e || !e.joined) return;
-      if (t === 's') { var s = evTripState(evIx(), e.row), nx = s.steps.filter(function (x) { return !x.date; })[0]; txt = s.trip.icon + ' ' + s.n + (nx ? '/' + nx.at : ' 抵達'); }
-      else if (t === 'm') { var b = evBoardState(evIx(), e.row); txt = '🔳 ' + b.cells.filter(function (c) { return c.at; }).length + '/9'; }
-      else { var w = evWeekState(evIx(), e.row), n = w.g.filter(function (x, i) { return !w.hit[i]; })[0]; txt = w.metric.icon + ' ' + w.n + (n ? '/' + n : ' ✓'); }
-      chips.push(h('button', { class: 'chip evchip', type: 'button', onclick: function () { state.modal = { type: 'evnews', task: { id: t }, date: today(), ev: t }; renderModal(); } }, txt));
-    });
+    var l = luckyNow(), g = game();
     var wish = wishNow(g);
-    return [a ? flashCard(a) : null, h('div', { class: 'card evcard' },
-      h('div', { class: 'row' }, h('div', { class: 'grow' }, chips.length ? chips : h('span', { class: 'muted' }, '有空再來看看')), h('button', { class: 'btn small', type: 'button', onclick: function () { goTab('events'); } }, '🎪 活動')),
-      l ? h('div', { class: l.done ? 'muted' : '' }, '🍀 今天的幸運任務：' + l.task.name + (l.done ? ' ✓ +' : '　+') + EV_LUCKY_COINS + ' ⭐') : null,
+    return [h('div', { class: 'card evcard' },
+      h('div', { class: 'row' }, h('div', { class: 'grow' + (l && !l.done ? '' : ' muted') }, l ? '🍀 今天的幸運任務：' + l.task.name + (l.done ? ' ✓ +' : '　+') + EV_LUCKY_COINS + ' ⭐' : '有空再來看看'), h('button', { class: 'btn small', type: 'button', onclick: function () { goTab('events'); } }, '🎪 活動')),
       wish ? h('div', null, h('div', { class: 'muted' }, '🎯 ' + wish.name + '　' + (wish.left > 0 ? '還差 ' + wish.left + ' ⭐' : '可以換了！')), h('div', { class: 'bar thin' }, h('i', { style: 'width:' + wish.pct + '%' }))) : null,
       g.drink.started ? h('div', { class: 'muted' }, drinkText(g.drink)) : null)].filter(Boolean);
   }
 
   function renderEvents() {
-    var nodes = [h('h1', null, '活動'), h('p', { class: 'muted' }, '想參加再加入。沒加入或沒完成都不會扣任何東西，進度會自動從打卡算。')], a = flashActive(), o = a ? null : flashOffer(), l = luckyNow();
-    if (a) nodes.push(flashCard(a));
-    else if (o) { var v = flashView(o.tpl, o.info); nodes.push(h('div', { class: 'card evflash' }, h('div', { class: 'evtag' }, '⚡ 現在的快閃'), h('div', { class: 'row' }, h('div', { class: 'grow name' }, v.icon + ' ' + v.title), h('button', { class: 'btn primary', type: 'button', onclick: openFlash }, '看看')))); }
+    var nodes = [h('h1', null, '活動'), h('p', { class: 'muted' }, '想參加再加入。沒加入或沒完成都不會扣任何東西，進度會自動從打卡算。')], o = flashOffer(), l = luckyNow();
+    if (o) { var v = flashView(o); nodes.push(h('div', { class: 'card evflash' }, h('div', { class: 'evtag' }, '⚡ 現在的快閃・' + leftShort(flashLeft())), h('div', { class: 'row' }, h('div', { class: 'grow name' }, v.icon + ' ' + v.title), h('button', { class: 'btn primary', type: 'button', onclick: openFlash }, '看看')))); }
     if (l) nodes.push(h('div', { class: 'card' }, h('div', { class: 'name' }, '🍀 今天的幸運任務'), h('div', { class: 'muted' }, l.task.name + (l.done ? '　✓ 完成，+' : '　今天做了多 ') + EV_LUCKY_COINS + ' ⭐')));
     ['w', 'e', 'm', 's'].forEach(function (t) {
       var e = evCurrent(t);
-      if (e) nodes.push(h('h2', null, EV_KIND[t] + '　' + evTitle(t, e)), h('div', { class: 'card' }, evBody(t, e), joinBtn(e)));
+      if (e) nodes.push(h('h2', null, EV_KIND[t] + '　' + evTitle(t, e)), h('div', { class: 'card' }, evBody(t, e), joinBtn(e), swapBtn(t, e)));
     });
     var al = evAlbumState(evIx(), monthKey(today())), nx = al.steps.filter(function (x) { return !x.date; })[0];
     nodes.push(h('h2', null, '收集冊　' + al.name), h('div', { class: 'card' },
@@ -1481,8 +1489,7 @@
     if (onLeave) nodes.push(h('p', { class: 'muted' }, '請假日不提醒，也不計入完成率。'));
     if (!onLeave) nodes.push(dayStateBar(date));
     // 加分任務很久沒做就先收起來，不佔版面；被抽中幸運任務或快閃的照樣顯示
-    var act = isToday && flashActive(), lucky = isToday && luckyNow(), keep = {};
-    if (act) keep[evInfo(act).id] = true;
+    var lucky = isToday && luckyNow(), keep = {};
     if (lucky) keep[lucky.task.id] = true;
     function rare(t) { return !keep[t.id] && rareTask(t, date, c.idx); }
     groupBySlot(daily.filter(function (t) { return !rare(t); }), c, date, nodes);
@@ -2256,39 +2263,85 @@
 
   // ---- 更多 (the pages that used to be separate tabs) ----
 
-  var SUB_PAGES = ['ledger', 'game', 'rewards', 'events', 'dreams', 'map', 'tasks', 'plan', 'settings'];
-  function navTabOf(tab) { return SUB_PAGES.indexOf(tab) >= 0 ? 'more' : tab; }
+  // ---- pages and the tab bar: 今日 and 更多 always stay, the rest is up to the user (kept on this phone) ----
+  var PAGES = [
+    ['today', '☀️', '今日', '今天的任務'],
+    ['train', '🏋️', '訓練', '今天可以練什麼、限時挑戰'],
+    ['effort', '📊', '努力', '每週運動了多少'],
+    ['health', '❤️', '健康', '睡眠、步數、飲食與體重'],
+    ['ledger', '📒', '記錄', '記帳、餐費、日記、預算'],
+    ['events', '🎪', '活動', '想參加再加入，沒完成也沒關係'],
+    ['game', '🏅', '成就', '技能等級、本月打卡、成就徽章'],
+    ['rewards', '⭐', '星幣', '星幣餘額、兌換獎勵、免責券、兌換紀錄'],
+    ['dreams', '🌠', '夢想', '50 夢想清單與自動進度（資料在「50夢想」試算表）'],
+    ['map', '🗺', '地圖', '五個技能的冒險地圖，今天往前走了多少'],
+    ['tasks', '🗂', '任務', '新增、修改、排序、設定核心任務'],
+    ['plan', '📅', '月/季', '三大目標、月回顧、月/季規劃'],
+    ['settings', '⚙️', '設定', '連線、動畫、同步']
+  ];
+  var MORE_TITLE = { rewards: '星幣與兌換', map: '冒險地圖' };
+  function pageOf(id) { return PAGES.filter(function (p) { return p[0] === id; })[0]; }
+  function barTabs() { return tabBarList(LS.get('habit.tabs', null), PAGES.map(function (p) { return p[0]; })); }
+  function saveTabs(list) { LS.set('habit.tabs', list); render(); }
+  function navTabOf(tab) { return barTabs().indexOf(tab) >= 0 ? tab : 'more'; }
 
   function goTab(tab) {
     state.tab = tab; state.editing = null; state.modal = null;
+    if (tab === 'map') state.mapRegion = null;
     if (tab === 'ledger') loadLedger();
     if (tab === 'dreams') loadDreams();
     render(); window.scrollTo(0, 0);
   }
 
+  var navSig = '', navOn = '';
+  function renderNav(tab) {
+    var list = barTabs(), sig = list.join(), on = navTabOf(tab), nav = document.getElementById('tabs');
+    function btn(id, label) { return h('button', { type: 'button', 'data-tab': id, onclick: function () { goTab(id); } }, label); }
+    if (sig !== navSig) {
+      navSig = sig; navOn = ''; nav.textContent = '';
+      nav.appendChild(h('div', { class: 'tabscroll' + (list.length > 4 ? ' many' : '') }, list.map(function (id) { return btn(id, pageOf(id)[2]); })));
+      nav.appendChild(btn('more', '更多'));
+    }
+    Array.prototype.forEach.call(nav.querySelectorAll('button'), function (b) {
+      var is = b.getAttribute('data-tab') === on;
+      b.classList.toggle('on', is); b.disabled = !state.cfg;
+      if (is) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      if (is && navOn !== on && on !== 'more') { var box = b.parentNode; box.scrollLeft = b.offsetLeft - box.offsetLeft - (box.clientWidth - b.offsetWidth) / 2; }
+    });
+    navOn = on;
+  }
+
+  function tabEditor() {
+    var list = barTabs(), rest = PAGES.filter(function (p) { return list.indexOf(p[0]) < 0; });
+    function move(i, by) { var x = list.slice(), id = x.splice(i, 1)[0]; x.splice(i + by, 0, id); saveTabs(x); }
+    return h('div', { class: 'card' },
+      h('div', { class: 'muted' }, '勾選的會顯示在下方，超過 4 個可以左右滑動；沒勾的收進「更多」。「今日」和「更多」固定顯示。'),
+      list.map(function (id, i) {
+        var p = pageOf(id);
+        return h('div', { class: 'opt' }, h('label', { class: 'optl' }, h('input', { type: 'checkbox', checked: true, disabled: id === 'today', onchange: function () { saveTabs(list.filter(function (x) { return x !== id; })); } }), p[1] + ' ' + p[2]),
+          h('button', { class: 'btn small', type: 'button', 'aria-label': p[2] + ' 往左移', disabled: i === 0, onclick: function () { move(i, -1); } }, '▲'),
+          h('button', { class: 'btn small', type: 'button', 'aria-label': p[2] + ' 往右移', disabled: i === list.length - 1, onclick: function () { move(i, 1); } }, '▼'));
+      }),
+      rest.map(function (p) { return h('div', { class: 'opt' }, h('label', { class: 'optl' }, h('input', { type: 'checkbox', checked: false, onchange: function () { saveTabs(list.concat([p[0]])); } }), p[1] + ' ' + p[2])); }),
+      h('div', { class: 'row', style: 'margin-top:10px' },
+        h('button', { class: 'btn grow', type: 'button', onclick: function () { saveTabs(null); } }, '恢復預設'),
+        h('button', { class: 'btn primary grow', type: 'button', onclick: function () { state.tabEdit = false; render(); } }, '完成')));
+  }
+
   function renderMore() {
-    var items = [
-      ['ledger', '📒', '記錄', '記帳、餐費、日記、預算'],
-      ['events', '🎪', '活動', '想參加再加入，沒完成也沒關係'],
-      ['game', '🏅', '成就', '技能等級、本月打卡、成就徽章'],
-      ['rewards', '⭐', '星幣與兌換', '星幣餘額、兌換獎勵、免責券、兌換紀錄'],
-      ['dreams', '🌠', '夢想', '50 夢想清單與自動進度（資料在「50夢想」試算表）'],
-      ['map', '🗺', '冒險地圖', '五個技能的冒險地圖，今天往前走了多少'],
-      ['tasks', '🗂', '任務', '新增、修改、排序、設定核心任務'],
-      ['plan', '📅', '月/季', '三大目標、月回顧、月/季規劃'],
-      ['settings', '⚙️', '設定', '連線、動畫、同步']
-    ];
-    var nodes = [h('h1', null, '更多')];
-    items.forEach(function (it) {
-      nodes.push(h('button', { class: 'card more', onclick: function () { if (it[0] === 'map') state.mapRegion = null; goTab(it[0]); } },
-        h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, it[1]), it[2]), h('div', { class: 'muted' }, it[3])));
+    var list = barTabs(), nodes = [h('div', { class: 'row' }, h('h1', { class: 'grow' }, '更多'), h('button', { class: 'btn small', type: 'button', onclick: function () { state.tabEdit = !state.tabEdit; render(); } }, '⚙ 自訂下方分頁'))];
+    if (state.tabEdit) nodes.push(tabEditor());
+    PAGES.forEach(function (it) {
+      if (list.indexOf(it[0]) >= 0) return;
+      nodes.push(h('button', { class: 'card more', onclick: function () { goTab(it[0]); } },
+        h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, it[1]), MORE_TITLE[it[0]] || it[2]), h('div', { class: 'muted' }, it[3])));
     });
     return nodes;
   }
 
-  // Sub pages get a way back to 更多.
+  // Pages that are not on the tab bar get a way back to 更多.
   function withBack(tab, nodes) {
-    if (SUB_PAGES.indexOf(tab) < 0 || !state.cfg) return nodes;
+    if (tab === 'more' || !state.cfg || barTabs().indexOf(tab) >= 0) return nodes;
     return [h('button', { class: 'btn small', onclick: function () { navBack('more', ''); } }, '‹ 更多')].concat(nodes);
   }
 
@@ -3443,7 +3496,7 @@
         return h('label', { class: 'row f' }, h('input', { type: 'checkbox', checked: !!PREFS[key], onchange: function (ev) { PREFS[key] = ev.target.checked; savePrefs(); } }), h('span', null, ' ' + label, h('span', { class: 'muted' }, hint ? '　' + hint : '')));
       };
       nodes.push(h('h2', null, '回饋'));
-      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('eventPop', '活動自動跳出', '關掉後活動還在，只是不會自己跳出來'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
+      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('eventPop', '活動自動跳出', '關掉後活動還在，只是不會自己跳出來'), sw('eventDock', '活動小圖示', '顯示在下方分頁的上面'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
       if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開'), phoneSyncInfo ? h('div', { class: 'muted' }, phoneSyncText(phoneSyncInfo)) : null));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
@@ -3666,23 +3719,18 @@
     nodes.forEach(function (n) { view.appendChild(n); });
     if (focusId && !state.modal) { var again = document.getElementById(focusId); if (again) again.focus(); }
     window.scrollTo(0, keepY);
-    Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-tab') === navTabOf(tab));
-      b.disabled = !state.cfg;
-    });
+    renderNav(tab);
+    renderDock(tab);
     document.getElementById('syncbtn').hidden = !state.cfg || !!state.editing;   // editing a task: a redraw would lose what was typed
     renderModal();
     navSync();
     if (state.pop) { if (state.pop.confetti) confetti(); if (PREFS.anim) buzz(); beep(); state.pop = null; }
   }
 
-  Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
-    b.addEventListener('click', function () { goTab(b.getAttribute('data-tab')); });
-  });
   document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && state.modal) closeModal(); });
   window.addEventListener('online', function () { refresh(); });
   setInterval(function () { kickFlush(); updateSyncBanner(); }, 10000);
-  setInterval(evPopup, 60000);   // the app may be open when a new one starts   // retry the queue on its own; also lets the banner appear once an entry has waited past the grace period
+  setInterval(function () { evPopup(); renderDock(state.cfg ? state.tab : 'settings'); }, 30000);   // the app may be open when a new one starts   // retry the queue on its own; also lets the banner appear once an entry has waited past the grace period
   // A tab that stays open and visible (desktop browser) never gets a visibilitychange, so changes made on the phone would not show up:
   // pull again when the window regains focus and once a minute, but only when nothing is being typed or shown over the page.
   window.addEventListener('focus', function () { kickFlush(); if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(true); });

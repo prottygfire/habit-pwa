@@ -2915,6 +2915,13 @@ function navStep(prev, cur) {
   return ops;
 }
 
+// 下方分頁：saved 是使用者存的順序（沒存就用預設四個）。「今日」一定在；不認得或重複的丟掉；「更多」另外固定顯示，不在這裡
+function tabBarList(saved, all) {
+  var list = Array.isArray(saved) ? saved : ['today', 'train', 'effort', 'health'];
+  list = list.filter(function (x, i) { return all.indexOf(x) >= 0 && list.indexOf(x) === i; });
+  return list.indexOf('today') < 0 ? ['today'].concat(list) : list;
+}
+
 // 常駐的「深蹲」加分任務：隨時記次數，不強迫。次數存在打卡紀錄的備註，格式「深蹲*60」（和飯前飯後的深蹲選項同格式，月／季頁的動作統計會一起加總）。
 // 它是一個一般的加分任務（試算表「任務」分頁一列，類別＝加分、技能＝體能），所以有記錄就給技能點；
 // 但每天都有、不是目標，所以不算進「還有 N 項加分」與加分完成數（isFreeBonus）。
@@ -3092,6 +3099,16 @@ var EV_METRICS = [
 var EV_FLASH_METRIC = { id: 'flash', icon: '⚡', name: '快閃', what: '完成快閃', unit: '次', max: 30, day: function (ix, d) { return ix.flash[d] || 0; } };
 function evMetric(id) { return id === 'flash' ? EV_FLASH_METRIC : EV_METRICS.filter(function (m) { return m.id === id; })[0]; }
 
+// 每週和週末只出運動類
+var EV_SPORT = ['move', 'stretch', 'morning', 'after', 'before', 'lift', 'core'];
+function evSports(ix) { return EV_METRICS.filter(function (m) { return EV_SPORT.indexOf(m.id) >= 0 && evUsable(ix, m); }); }
+// 換一個：依序抽、不放回，全部看過一輪才重來
+function evPickNth(pool, seed, n, weight) {
+  var left = pool.slice(), m = null;
+  for (var i = 0; i <= (n || 0) % pool.length; i++) { m = evPick(left, seed + (i || ''), weight); left.splice(left.indexOf(m), 1); }
+  return m;
+}
+
 // ---- 固定的亂數：同一個 key 在手機和後端永遠一樣 ----
 function evHash(s) {
   var x = 2166136261;
@@ -3172,12 +3189,12 @@ function evGoals(avg, max) {
 // ---- 要推出什麼 ----
 
 // 每週主題：偏好「有在做、但還有空間」以及最近掉下來的項目；最近四週出現過的先不重複
-function evWeekOffer(ix, monday) {
+function evWeekOffer(ix, monday, swap) {
   var recent = {};
   ix.rows.forEach(function (r) { if (r.key.charAt(0) === 'w' && r.key.slice(2) >= addDays(monday, -28) && r.key.slice(2) < monday) recent[r.tpl] = true; });
-  var pool = EV_METRICS.filter(function (m) { return evUsable(ix, m) && !recent[m.id]; });
-  if (!pool.length) pool = EV_METRICS.filter(function (m) { return evUsable(ix, m); });
-  var m = evPick(pool, 'w' + monday, function (x) {
+  var pool = evSports(ix).filter(function (m) { return !recent[m.id]; });
+  if (!pool.length) pool = evSports(ix);
+  var m = evPickNth(pool, 'w' + monday, swap, function (x) {
     var now = evWeekly(ix, x.id, monday), old = evCount(ix, x.id, addDays(monday, -56), addDays(monday, -29)) / 4;
     return (now >= x.max - 0.5 ? 0.1 : 1) + (old > now ? Math.min(2, (old - now) / 1.5) : 0);
   });
@@ -3185,10 +3202,10 @@ function evWeekOffer(ix, monday) {
 }
 
 // 週末（五六日）：挑一件事做一天、兩天
-function evEndOffer(ix, friday) {
-  var week = ix.join['w:' + evMonday(friday)], pool = EV_METRICS.filter(function (m) { return ['move', 'read', 'stretch', 'after', 'green', 'morning', 'care'].indexOf(m.id) >= 0 && evUsable(ix, m) && (!week || week.tpl !== m.id); });
+function evEndOffer(ix, friday, swap) {
+  var week = ix.join['w:' + evMonday(friday)], pool = evSports(ix).filter(function (m) { return m.id !== 'lift' && (!week || week.tpl !== m.id); });
   if (!pool.length) return null;
-  return { key: 'e:' + friday, tpl: evPick(pool, 'e' + friday).id, info: { g: [1, 2] } };
+  return { key: 'e:' + friday, tpl: evPickNth(pool, 'e' + friday, swap).id, info: { g: [1, 2] } };
 }
 
 // 每月九宮格：中間是快閃，其餘八格各一個項目；目標約是平常一個月的八成，從月初開始算
@@ -3225,65 +3242,28 @@ function evLuckyOffer(ix, date) {
   return t ? { key: 'd:' + date, tpl: t.id, info: {} } : null;
 }
 
-// ---- 快閃 ----
+// ---- 快閃：整個時段都開著，隨時可做、可換，只出運動 ----
 var EV_PARTS = { a: { from: 12 * 60, to: 18 * 60, name: '下午' }, e: { from: 18 * 60, to: 24 * 60, name: '晚上' } };
 var EV_LATE = 22 * 60;
-// [id, 圖示, 標題, 做法, 分鐘]
-var EV_TAPS = {
-  a: [
-    ['tea', '🍵', '換一杯無糖的', '倒一杯水、茶或氣泡水，慢慢喝完。', 20], ['window', '🪟', '看遠方', '走到窗邊，看最遠的地方 2 分鐘，讓眼睛休息。', 15],
-    ['stairs', '🪜', '爬一段樓梯', '找樓梯上下走 3 層，或原地踏步 3 分鐘。', 20], ['desk', '🧹', '桌面一角', '把桌上一個角落清空，只要一個角落。', 20],
-    ['walk10', '👣', '出去繞一圈', '離開座位走 10 分鐘，走哪裡都可以。', 30], ['posture', '🧍', '重新站好', '靠牆站 2 分鐘：後腦、背、臀、腳跟都貼牆。', 15],
-    ['inbox', '📥', '刪十封信', '刪掉或封存 10 封用不到的信、截圖或照片。', 20], ['song', '🎧', '一首歌的時間', '戴上耳機，只聽一首歌，不做別的事。', 15],
-    ['neck', '🦒', '長頸鹿時間', '脖子左右側彎各 20 秒、肩膀往後轉 10 圈。', 15], ['notice', '🔎', '找三樣東西', '在身邊找三樣平常沒注意到的東西。', 15],
-    ['fruit', '🍎', '原型點心', '點心改吃水果、堅果或優格。', 40], ['plan1', '🎯', '只選一件', '寫下今天剩下的時間最想完成的一件事。', 15]
-  ],
-  e: [
-    ['dance', '🕺', '客廳演唱會', '放一首喜歡的歌，跟著動到歌結束。', 20], ['dish', '🍽️', '水槽歸零', '把水槽或餐桌收乾淨。', 30],
-    ['tidy5', '🧺', '五分鐘收納', '計時 5 分鐘，能收多少算多少。', 20], ['walk15', '🌃', '夜間散步', '出門或在室內走 15 分鐘。', 40],
-    ['page5', '📚', '五頁就好', '拿起手邊的書看 5 頁。', 30], ['bag', '🎒', '明天的包包', '把明天要帶的東西先放好。', 20],
-    ['photo', '📷', '今天的一張', '從今天的照片挑一張最喜歡的，沒有就現在拍一張。', 20], ['nophone', '🔕', '離線二十分', '把手機放到另一個房間 20 分鐘，回來再按完成。', 60],
-    ['balance', '🦩', '紅鶴站', '刷牙或等水滾時單腳站，左右各 1 分鐘。', 20], ['three', '✨', '三件好事', '想三件今天還不錯的小事，說出來或寫下來。', 20],
-    ['roll', '🌀', '滾背時間', '用滾筒或在墊子上放鬆背和小腿 5 分鐘。', 30], ['water1', '🚰', '睡前最後一杯', '現在喝一杯水，之後就不用半夜起來找水。', 20]
-  ],
-  late: [
-    ['breath', '🌬️', '4-6 呼吸', '吸氣 4 秒、吐氣 6 秒，做 10 次。', 20], ['dim', '💡', '把燈調暗', '關掉大燈，只留一盞小燈。', 20],
-    ['legs', '🛏️', '腳抬高', '躺著把腳靠在牆上 3 分鐘。', 20], ['charge', '🔋', '手機去充電', '把手機放到床以外的地方充電。', 20],
-    ['child', '🧎', '嬰兒式', '跪坐往前趴 1 分鐘，慢慢呼吸。', 20], ['wash', '🧼', '溫水洗臉', '洗把臉，擦上乳液，準備收工。', 20]
-  ]
-};
-var EV_LATE_TASKS = /睡前保養|拉筋|閱讀|日記|放下手機/;
-function evTap(id) { var out = null; Object.keys(EV_TAPS).forEach(function (k) { EV_TAPS[k].forEach(function (x) { if (x[0] === id) out = x; }); }); return out; }
 
 // 現在在哪一段（分鐘數 0～1439）；不在時段內回空字串
 function evPartNow(mins) { return mins >= EV_PARTS.a.from && mins < EV_PARTS.a.to ? 'a' : mins >= EV_PARTS.e.from ? 'e' : ''; }
 
-// o: {mins 現在幾分, library, state 今天的狀態, shift 換一個按了幾次}。回傳還沒加入的快閃；shift 讓「換一個」換成別的
+// o: {mins 現在幾分, library, state 今天的狀態, skip 這一段已經換掉的動作}。這一段做完了就回 null。
+// 平日下午只出辦公室能做的；22:00 後和請假日只出放鬆類；七天內做過的先不出
 function evFlashOffer(ix, date, o) {
-  var part = evPartNow(o.mins), key = 'f:' + date + ':' + part;
-  if (!part || date < EV_FROM || ix.join[key]) return null;
-  var late = o.mins >= EV_LATE, easy = o.state === '疲勞' || !!ix.leave[date], seed = key + (late ? 'L' : '') + (o.shift || 0), recent = {};
-  ix.rows.forEach(function (r) { if (r.key.charAt(0) === 'f' && r.key.slice(2, 12) >= addDays(date, -7)) recent[r.tpl] = true; });
-  var kind = evPick(late ? ['tap', 'task'] : part === 'a' ? ['mv', 'mv', 'mv', 'tap', 'tap', 'task'] : ['mv', 'mv', 'tap', 'tap', 'task', 'task'], seed + 'k');
-  if (ix.leave[date]) kind = 'tap';
-  if (kind === 'task') {
-    var slots = part === 'a' ? ['午', '不限'] : ['晚', '不限'];
-    var pool = ix.tasks.filter(function (t) {
-      return t.active !== false && !isAccumFreq(t.freq) && !isCounterTask(t) && !isFreeBonus(t) && isScheduled(t, date) && !isDone(t, date, ix.idx) && slots.indexOf(t.slot || '不限') >= 0 &&
-        !/就寢|步數/.test(t.name) && (late ? EV_LATE_TASKS.test(t.name) : !/睡前/.test(t.name));
-    });
-    var t = evPick(pool, seed + 't');
-    if (t) return { key: key, tpl: 'task', info: { k: 'task', id: t.id, n: t.name, m: late ? 45 : 90 } };
-    kind = 'tap';
-  }
-  if (kind === 'mv') {
-    var office = part === 'a' && weekdayOf(date) <= 5, lib = (o.library || []).filter(function (r) { return !recent['mv-' + r.move]; });
-    var c = drawChallenge(lib.length > 2 ? lib : o.library || [], easy ? '疲勞' : o.state, evRnd(seed + 'm'), office ? '在外面' : '在家');
-    if (c) return { key: key, tpl: ('mv-' + c.move).slice(0, 40), info: { k: 'mv', n: c.move, a: c.amount, u: c.unit, l: c.level, m: 15 } };
-    kind = 'tap';
-  }
-  var all = EV_TAPS[late ? 'late' : part], fresh = all.filter(function (x) { return !recent[x[0]]; }), x = evPick(fresh.length ? fresh : all, seed + 'p');
-  return { key: key, tpl: x[0], info: { k: 'tap', id: x[0], m: x[4] } };
+  var part = evPartNow(o.mins), key = 'f:' + date + ':' + part, skip = o.skip || [];
+  if (!part || date < EV_FROM || ix.done[key]) return null;
+  var leave = !!ix.leave[date], calm = leave || o.mins >= EV_LATE, office = part === 'a' && weekdayOf(date) <= 5 && !leave, recent = {};
+  ix.rows.forEach(function (r) { if (r.kind === 'done' && r.key.slice(2, 12) >= addDays(date, -7)) recent[r.tpl] = true; });
+  var pool = (o.library || []).filter(function (r) { return r.active !== false && (!office || r.place === '辦公室'); });
+  function narrow(test) { var x = pool.filter(test); if (x.length) pool = x; }
+  if (calm) narrow(function (r) { return /放鬆|伸展/.test(r.kind || ''); });
+  narrow(function (r) { return r.move !== skip[skip.length - 1]; });
+  narrow(function (r) { return skip.indexOf(r.move) < 0; });
+  narrow(function (r) { return !recent[('mv-' + r.move).slice(0, 40)]; });
+  var c = drawChallenge(pool, leave ? '疲勞' : o.state, evRnd(key + (calm ? 'L' : '') + skip.length + 'm'), office ? '在外面' : '在家') || { move: '原地踏步', amount: 60, unit: '秒', level: '簡單', kind: '有氧' };
+  return { key: key, tpl: ('mv-' + c.move).slice(0, 40), info: { k: 'mv', n: c.move, a: c.amount, u: c.unit, l: c.level, t: c.kind } };
 }
 // 完成快閃拿多少：打開前不知道，六次約有一次特別多
 function evFlashCoins(key) { var x = evHash('coin' + key); return x % 6 === 0 ? 6 : 2 + Math.floor(x / 7) % 3; }
@@ -3382,8 +3362,8 @@ function eventWins(data, today, index) {
 // 快閃抽到的動作，當成一次挑戰成功（給技能點、成就、冬季挑戰）
 function evMoves(data) {
   var join = {};
-  (data.events || []).forEach(function (r) { if (r.kind === 'join' && /^mv-/.test(r.tpl)) join[r.key] = r; });
-  return (data.events || []).filter(function (r) { return r.kind === 'done' && join[r.key]; }).map(function (r) { return { date: r.key.slice(2, 12), move: join[r.key].tpl.slice(3), result: '成功' }; });
+  (data.events || []).forEach(function (r) { if (r.kind === 'join') join[r.key] = true; });
+  return (data.events || []).filter(function (r) { return r.kind === 'done' && join[r.key] && /^mv-/.test(r.tpl); }).map(function (r) { return { date: r.key.slice(2, 12), move: r.tpl.slice(3), result: '成功' }; });
 }
 
 // ---- 設定 'play'：{caps: [[從哪個週一起, 幾杯]], wish: 獎勵id, grand: 旅程終點的獎勵} ----

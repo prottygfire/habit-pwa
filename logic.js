@@ -681,7 +681,7 @@ var WEEKEND_EARLY_HOUR = 12;    // 假日早鳥: weekend morning workout before 
 var WEEKEND_EARLY_COINS = 4;    // on top of the usual 2 for a qualified day
 var TOTAL_TITLES = ['新手', '起步者', '穩定者', '前進者', '實踐者', '行動家', '磨練者', '達人', '名家', '宗師', '圓滿'];
 var GAME_LOOKBACK_DAYS = 800;
-var CHALLENGE_DRAWS_PER_DAY = 3;
+var CHALLENGE_DRAWS = 3, CHALLENGE_EVENING = 18;   // draws before 18:00, and again after it
 var CHALLENGE_REWARDED_PER_DAY = 2;
 
 // Cumulative skill points needed to be at level L: each level costs 10 + 3 * (L - 1) more than the one before.
@@ -1136,10 +1136,12 @@ function drawChallenge(library, state, rand, place, exclude) {
   };
 }
 
-// Draws used on a date: resolved rows plus a challenge still running on this phone.
-function challengeDrawsLeft(date, challenges, pending) {
-  var used = challenges.filter(function (c) { return c.date === date; }).length + (pending ? 1 : 0);
-  return Math.max(0, CHALLENGE_DRAWS_PER_DAY - used);
+// Draws left right now: three before 18:00 and three more from 18:00 on. A challenge still running on this phone counts as used.
+// A row without a time of day counts as daytime.
+function challengeDrawsLeft(date, challenges, pending, hour) {
+  var eve = hour >= CHALLENGE_EVENING;
+  var used = challenges.filter(function (c) { return c.date === date && (Number(String(c.ts || '').slice(11, 13)) >= CHALLENGE_EVENING) === eve; }).length + (pending ? 1 : 0);
+  return Math.max(0, CHALLENGE_DRAWS - used);
 }
 
 function challengeText(c) {
@@ -3065,11 +3067,11 @@ function winterState(moved, today, saved) {
 // 原則：全部選擇加入；沒加入、沒完成都不留紀錄、不扣任何東西。進度一律從現有打卡算出來，不用另外記。
 //
 // data.events 的每一列 {date, ts, key, kind: 'join'|'done', tpl, info}。info 是 JSON 文字。key：
-//   f:日期:a｜e 快閃（下午／晚上）、d:日期 幸運任務、w:週一 每週、e:週五 週末、m:YYYY-MM 九宮格、s:YYYY-Qn 旅程
+//   f:日期:a｜e 快閃（下午／晚上；同一時段第 2、3 個是 a2、a3）、d:日期 幸運任務、w:週一 每週、e:週五 週末、m:YYYY-MM 九宮格、s:YYYY-Qn 旅程
 // 加入當下就把目標寫進 info，所以之後補登舊紀錄或改任務都不會讓目標跑掉。
 
 var EV_FROM = '2027-01-02';        // 第一天
-var EV_KEY_RE = /^(f:\d{4}-\d{2}-\d{2}:[ae]|[dwe]:\d{4}-\d{2}-\d{2}|m:\d{4}-\d{2}|s:\d{4}-Q[1-4])$/;
+var EV_KEY_RE = /^(f:\d{4}-\d{2}-\d{2}:[ae][23]?|[dwe]:\d{4}-\d{2}-\d{2}|m:\d{4}-\d{2}|s:\d{4}-Q[1-4])$/;
 var EV_WEEK_COINS = [3, 5, 8], EV_END_COINS = [3, 5], EV_LINE_COINS = 4, EV_BOARD_COINS = 15, EV_LUCKY_COINS = 2;
 var EV_ALBUM = [[4, 4], [8, 6], [12, 8], [16, 12]];
 // 每季旅程：到幾點、幾枚星幣；ticket ＝ 免責券；最後一站是自己填的真實獎勵
@@ -3249,11 +3251,16 @@ var EV_LATE = 22 * 60;
 // 現在在哪一段（分鐘數 0～1439）；不在時段內回空字串
 function evPartNow(mins) { return mins >= EV_PARTS.a.from && mins < EV_PARTS.a.to ? 'a' : mins >= EV_PARTS.e.from ? 'e' : ''; }
 
-// o: {mins 現在幾分, library, state 今天的狀態, skip 這一段已經換掉的動作}。這一段做完了就回 null。
+// 每個時段可以做 EV_FLASH_MAX 個；evFlashKey：現在輪到哪一個，都做完回空字串
+var EV_FLASH_MAX = 3;
+function evFlashKeys(date, part) { var out = []; for (var i = 1; i <= EV_FLASH_MAX; i++) out.push('f:' + date + ':' + part + (i > 1 ? i : '')); return out; }
+function evFlashKey(ix, date, part) { return part ? evFlashKeys(date, part).filter(function (k) { return !ix.done[k]; })[0] || '' : ''; }
+
+// o: {mins 現在幾分, library, state 今天的狀態, skip 這一段已經換掉的動作}。這一段都做完了就回 null。
 // 平日下午只出辦公室能做的；22:00 後和請假日只出放鬆類；七天內做過的先不出
 function evFlashOffer(ix, date, o) {
-  var part = evPartNow(o.mins), key = 'f:' + date + ':' + part, skip = o.skip || [];
-  if (!part || date < EV_FROM || ix.done[key]) return null;
+  var part = evPartNow(o.mins), key = evFlashKey(ix, date, part), skip = o.skip || [];
+  if (!key || date < EV_FROM) return null;
   var leave = !!ix.leave[date], calm = leave || o.mins >= EV_LATE, office = part === 'a' && weekdayOf(date) <= 5 && !leave, recent = {};
   ix.rows.forEach(function (r) { if (r.kind === 'done' && r.key.slice(2, 12) >= addDays(date, -7)) recent[r.tpl] = true; });
   var pool = (o.library || []).filter(function (r) { return r.active !== false && (!office || r.place === '辦公室'); });
@@ -3265,8 +3272,9 @@ function evFlashOffer(ix, date, o) {
   var c = drawChallenge(pool, leave ? '疲勞' : o.state, evRnd(key + (calm ? 'L' : '') + skip.length + 'm'), office ? '在外面' : '在家') || { move: '原地踏步', amount: 60, unit: '秒', level: '簡單', kind: '有氧' };
   return { key: key, tpl: ('mv-' + c.move).slice(0, 40), info: { k: 'mv', n: c.move, a: c.amount, u: c.unit, l: c.level, t: c.kind } };
 }
-// 完成快閃拿多少：打開前不知道，六次約有一次特別多
-function evFlashCoins(key) { var x = evHash('coin' + key); return x % 6 === 0 ? 6 : 2 + Math.floor(x / 7) % 3; }
+// 完成快閃拿多少：打開前不知道，六次約有一次特別多。同一時段第 2 個起固定 1 枚，多做是加碼，不做也不吃虧
+function evFlashCoins(key) {
+  if (/:[ae]\d$/.test(key)) return 1; var x = evHash('coin' + key); return x % 6 === 0 ? 6 : 2 + Math.floor(x / 7) % 3; }
 
 // ---- 每月收集冊：每完成一次快閃、每達成一段每週或週末目標，翻開一格，不會重複 ----
 var EV_ALBUMS = [
@@ -3311,7 +3319,7 @@ function evAlbumState(ix, ym) {
 function evTripState(ix, row) {
   var s = evSpan(row.key), pts = {}, total = 0;
   function add(d, n) { if (d && d >= s[0] && d <= s[1]) pts[d] = (pts[d] || 0) + n; }
-  for (var d = s[0]; d <= s[1] && d <= ix.today; d = addDays(d, 1)) add(d, (ix.qual(d) ? 2 : 0) + (ix.moved[d] ? 1 : 0) + evDay(ix, 'diary', d) + (ix.flash[d] || 0));
+  for (var d = s[0]; d <= s[1] && d <= ix.today; d = addDays(d, 1)) add(d, (ix.qual(d) ? 2 : 0) + (ix.moved[d] ? 1 : 0) + evDay(ix, 'diary', d) + Math.min(2, ix.flash[d] || 0));
   Object.keys(ix.join).forEach(function (key) {
     var r = ix.join[key], sp = evSpan(key);
     if (sp[1] < s[0] || sp[0] > s[1]) return;

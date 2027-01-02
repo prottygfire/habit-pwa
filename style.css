@@ -434,7 +434,7 @@ td.auto { font-weight: 600; }
 .evico .t { font-size: .6875rem; line-height: 1.2; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .evico.hot { border-color: #ffb020; background: linear-gradient(160deg, #5b2bb0, #2f1466); color: #ffd36b; box-shadow: 0 0 12px rgba(255, 176, 32, .6); }
 .evico.hot.move { animation: evpulse 2.4s ease-in-out infinite; }
-.evico .dot { position: absolute; top: -4px; right: -4px; width: 12px; height: 12px; border-radius: 50%; background: #e5342b; border: 2px solid var(--card); }
+.evico .dot, .evfold .dot { position: absolute; top: -4px; right: -4px; width: 12px; height: 12px; border-radius: 50%; background: #e5342b; border: 2px solid var(--card); }
 @keyframes evpulse { 0%, 80%, 100% { transform: none; } 88% { transform: translateY(-5px) scale(1.06); } 94% { transform: translateY(1px); } }
 
 /* 下方分頁：可左右滑動，「更多」固定在最右邊 */
@@ -443,3 +443,5 @@ nav#tabs .tabscroll::-webkit-scrollbar { display: none; }
 nav#tabs .tabscroll.many button { flex: 0 0 22.5%; }
 nav#tabs .tabscroll.many + button { border-left: 1px solid var(--line); }
 main { padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
+.evico.idle { opacity: .72; }
+.evfold { position: relative; flex: none; align-self: center; min-width: 30px; height: 44px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--muted); font: inherit; font-weight: 700; cursor: pointer; pointer-events: auto; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }

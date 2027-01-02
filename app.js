@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2027-01-02 v66';
+  var VERSION = '2027-01-02 v67';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -1187,8 +1187,8 @@
   // 快閃：先抽好存在手機，直到換一個、做完或換時段；整段時間都能做，不用先加入
   function flashOffer() {
     if (!state.data || !state.data.tasks || today() < EV_FROM) return null;
-    var ix = evIx(), part = evPartNow(nowMins()), key = 'f:' + today() + ':' + part, late = nowMins() >= EV_LATE;
-    if (!part || ix.done[key]) return null;
+    var ix = evIx(), key = evFlashKey(ix, today(), evPartNow(nowMins())), late = nowMins() >= EV_LATE;
+    if (!key) return null;
     var s = LS.get('habit.evFlash', null);
     if (s && s.key === key && s.late === late && s.o) return s.o;
     return drawFlash(key, late, s && s.key === key ? s.skip : []);
@@ -1198,6 +1198,10 @@
     if (o && dget('library').length) LS.set('habit.evFlash', { key: key, late: late, skip: skip.slice(-60), o: o });
     return o;
   }
+  // which one of this part of the day is up: '第 2/3 個'; when none is up, when the next one starts
+  function flashNth(key) { return Number(key.slice(14)) || 1; }
+  function flashNext() { return nowMins() < EV_PARTS.a.from ? '12:00' : evPartNow(nowMins()) === 'a' ? '18:00' : '明天'; }
+  function flashWaitText() { var n = flashNext(); return n === '明天' ? '今天的快閃都做完了，明天中午 12:00 再開。' : (n === '18:00' ? '下午的都做完了，晚上場 18:00 開始。' : '下午場 12:00 開始。'); }
   function swapFlash() {
     var s = LS.get('habit.evFlash', null), o = flashOffer();
     if (o) drawFlash(o.key, nowMins() >= EV_LATE, (s && s.key === o.key ? s.skip : []).concat([o.info.n]));
@@ -1239,14 +1243,14 @@
   }, 1000);
   function flashModal(m) {
     var o = flashOffer();
-    if (!o) return modalShell('快閃', h('div', null, h('p', { class: 'muted' }, '這一個已經過去了，下一個很快就來。'), h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
+    if (!o) return modalShell('⚡ 快閃', h('div', null, h('p', null, flashWaitText()), h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
     var v = flashView(o);
     return burstShell('快閃', m.loud, [
       h('div', { class: 'evribbon' }, '⚡ 快閃挑戰 ⚡'),
-      h('div', { class: 'evclock' }, '剩 ', h('b', { id: 'ev-timer' }, clockText(flashLeft()))),
+      h('div', { class: 'evclock' }, '第 ' + flashNth(o.key) + '/' + EV_FLASH_MAX + ' 個・剩 ', h('b', { id: 'ev-timer' }, clockText(flashLeft()))),
       h('div', { class: 'evbig', 'aria-hidden': 'true' }, v.icon),
       h('div', { class: 'evtitle' }, v.title),
-      h('div', { class: 'evgift' }, h('span', { 'aria-hidden': 'true' }, '🎁'), ' 完成才揭曉'),
+      h('div', { class: 'evgift' }, h('span', { 'aria-hidden': 'true' }, '🎁'), flashNth(o.key) > 1 ? ' 加碼 +1 星幣' : ' 完成才揭曉'),
       v.help && v.help.length ? h('details', null, h('summary', null, '怎麼做'), v.help) : null,
       h('button', { class: 'btn primary evgo', type: 'button', onclick: function () { finishFlash(o); } }, '做完了，開獎！'),
       h('div', { class: 'row', style: 'margin-top:10px' },
@@ -1261,6 +1265,7 @@
       h('div', { class: 'evbig', 'aria-hidden': 'true' }, m.piece || '⭐'),
       h('div', { class: 'evtitle' }, '+' + m.coins + ' 星幣' + (m.coins >= 6 ? '　大獎！' : '')),
       h('p', { class: 'muted' }, m.piece ? '收集冊「' + al.name + '」翻開新的一格（' + al.n + '/' + al.items.length + '）' : '這個月的收集冊已經全部翻開了'),
+      h('p', { class: 'muted' }, flashOffer() ? '還想動？這個時段還可以再做，點下方的 ⚡。' : flashWaitText()),
       h('button', { class: 'btn primary evgo', type: 'button', onclick: closeModal }, '收下')]);
   }
 
@@ -1271,6 +1276,7 @@
     box.textContent = '';
     if (state.cfg && state.data && state.data.tasks && !state.editing && tab !== 'settings' && PREFS.eventDock && today() >= EV_FROM) {
       if (flashOffer()) items.push({ icon: '⚡', text: leftShort(flashLeft()), name: '快閃', hot: true, go: openFlash });
+      else items.push({ icon: '⚡', text: flashNext() === '明天' ? '明天' : flashNext() + '開', name: '快閃', idle: true, go: openFlash });
       ['w', 'e', 'm', 's'].forEach(function (t) {
         var e = evCurrent(t);
         if (!e) return;
@@ -1282,8 +1288,12 @@
         items.push({ icon: icon, text: text, name: EV_KIND[t] + '活動 ' + evTitle(t, e), fresh: !e.joined && !evSeen('dot' + e.key), go: function () { evMark('dot' + e.key); openEvent(t); } });
       });
     }
-    items.forEach(function (x) {
-      box.appendChild(h('button', { type: 'button', class: 'evico' + (x.hot ? ' hot' + (PREFS.anim ? ' move' : '') : ''), 'aria-label': x.name + ' ' + x.text, onclick: function () { x.go(); } },
+    // the little button at the far left folds the row away; it says so when a flash or something new is waiting
+    var shut = !!LS.get('habit.dockShut', false), call = shut && items.some(function (x) { return x.hot || x.fresh; });
+    if (items.length) box.appendChild(h('button', { type: 'button', class: 'evfold', 'aria-expanded': String(!shut), 'aria-label': shut ? '展開活動圖示' : '收起活動圖示', onclick: function () { LS.set('habit.dockShut', !shut); renderDock(tab); } },
+      h('span', { 'aria-hidden': 'true' }, shut ? '🎪 ›' : '‹'), call ? h('span', { class: 'dot', 'aria-hidden': 'true' }) : null));
+    (shut ? [] : items).forEach(function (x) {
+      box.appendChild(h('button', { type: 'button', class: 'evico' + (x.idle ? ' idle' : '') + (x.hot ? ' hot' + (PREFS.anim ? ' move' : '') : ''), 'aria-label': x.name + ' ' + x.text, onclick: function () { x.go(); } },
         h('span', { class: 'i', 'aria-hidden': 'true' }, x.icon), h('span', { class: 't' }, x.text), x.fresh ? h('span', { class: 'dot', 'aria-hidden': 'true' }) : null));
     });
     box.hidden = !items.length;
@@ -1362,7 +1372,10 @@
     if (!fresh || !PREFS.eventPop || state.tab !== 'today' || state.date !== today() || state.modal || state.editing || state.challenge || (state.quick && state.quick.start) || unsavedText()) return;
     if (document.getElementById('launch')) { setTimeout(evPopup, 1500); return; }
     var o = flashOffer();
-    if (o && !evSeen(o.key)) { evMark(o.key); openFlash(true); return; }
+    // the 2nd and 3rd of a part of the day wait an hour before jumping out, so finishing one is not answered with the next
+    var last = 0;
+    if (o && flashNth(o.key) > 1) dget('events').forEach(function (r) { if (r.kind === 'done' && r.key.charAt(0) === 'f' && r.ts) last = Math.max(last, new Date(r.ts).getTime() || 0); });
+    if (o && !evSeen(o.key) && Date.now() - last > 60 * 60000) { evMark(o.key); openFlash(true); return; }
     if (Date.now() - evNewsAt < 30 * 60000) return;
     var t = ['s', 'm', 'w', 'e'].filter(function (x) { var e = evCurrent(x); return e && !e.joined && !evSeen(e.key); })[0];
     if (!t) return;
@@ -1582,7 +1595,7 @@
     var c = state.challenge;
     if (!c) return;
     if (result === '成功' && Date.now() > c.endAt + 1500) result = '失敗';
-    var row = { date: c.date, move: c.move, amount: c.amount, level: c.level, minutes: c.minutes, result: result, secs: Math.round((Date.now() - c.startedAt) / 1000), place: c.place || state.place };
+    var row = { date: c.date, move: c.move, amount: c.amount, level: c.level, minutes: c.minutes, result: result, secs: Math.round((Date.now() - c.startedAt) / 1000), place: c.place || state.place, ts: stamp() };
     state.challenge = null;
     LS.set('habit.challenge', null);
     state.data.challenges = dget('challenges').concat([row]);
@@ -1593,7 +1606,7 @@
 
   function renderChallenge(date) {
     if (date !== today()) return [];
-    var left = challengeDrawsLeft(date, dget('challenges'), !!state.challenge);
+    var left = challengeDrawsLeft(date, dget('challenges'), !!state.challenge, new Date().getHours());
     var box = h('div', { class: 'card challenge' }, h('div', { class: 'name' }, h('span', { class: 'ico', 'aria-hidden': 'true' }, '⏱'), '限時挑戰'));
     var c = state.challenge;
     if (c && c.date === today()) {
@@ -1614,12 +1627,12 @@
         h('button', { class: 'btn', onclick: rerollNow }, '🎲 換一個'),
         h('button', { class: 'btn', onclick: function () { state.preview = null; render(); } }, '先不要')));
     } else {
-      box.appendChild(h('div', { class: 'muted' }, '隨機從你的動作庫抽一個，時間內完成有加分，沒完成不扣分。今天還有 ' + left + ' 次。'));
+      box.appendChild(h('div', { class: 'muted' }, '隨機從你的動作庫抽一個，時間內完成有加分，沒完成不扣分。18:00 前 3 次，18:00 後再 3 次。'));
       box.appendChild(h('div', { class: 'seg', role: 'group', 'aria-label': '現在在哪裡' }, ['在家', '在外面'].map(function (p) {
         return h('button', { class: 'btn' + (state.place === p ? ' on' : ''), 'aria-pressed': String(state.place === p), onclick: function () { setPlace(p); } }, p === '在家' ? '🏠 在家' : '🚶 在外面');
       })));
       if (state.place === '在外面') box.appendChild(h('div', { class: 'muted' }, '在外面只會抽「辦公室可以做」的動作（坐著或站著就能做、不用器材）。'));
-      box.appendChild(h('button', { class: 'btn primary', style: 'margin-top:8px', disabled: left <= 0, onclick: drawNow }, left > 0 ? '抽一個限時挑戰' : '今天的次數用完了'));
+      box.appendChild(h('button', { class: 'btn primary', style: 'margin-top:8px', disabled: left <= 0, onclick: drawNow }, left > 0 ? '抽一個限時挑戰（還有 ' + left + ' 次）' : new Date().getHours() < CHALLENGE_EVENING ? '下午的次數用完了，18:00 後再來' : '今天的次數用完了'));
     }
     var todayRows = dget('challenges').filter(function (r) { return r.date === date; });
     if (todayRows.length) {

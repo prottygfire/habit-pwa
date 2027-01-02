@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2026-12-30 v64';
+  var VERSION = '2027-01-02 v65';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -13,7 +13,7 @@
   var UNIT = { weekly_n: '週', monthly_n: '月', quarterly_n: '季', weekly_min: '週', monthly_min: '月' };
   var WEEKDAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
   var ICON_CHOICES = ['💪', '🏃', '🚶', '🤸', '🏋️', '🧘', '🙆', '👟', '💧', '😴', '🧴', '🥗', '📖', '✍️', '💰', '📒', '🎯', '🎮', '🎨', '🧹', '💊', '☀️', '🌙'];
-  var TABS = ['today', 'ledger', 'train', 'effort', 'health', 'more', 'game', 'rewards', 'dreams', 'map', 'tasks', 'plan', 'settings'];
+  var TABS = ['today', 'ledger', 'train', 'effort', 'health', 'more', 'game', 'rewards', 'events', 'dreams', 'map', 'tasks', 'plan', 'settings'];
 
   var LS = {
     get: function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -21,7 +21,7 @@
   };
 
   // Animation, vibration and sound switches. Animations ignore the system "reduce motion" setting on purpose.
-  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false }, LS.get('habit.prefs', {}));
+  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false, eventPop: true }, LS.get('habit.prefs', {}));
   function savePrefs() { LS.set('habit.prefs', PREFS); }
 
   function localDate(d) {
@@ -198,7 +198,7 @@
         var before = quiet === true && state.data ? JSON.stringify(Object.assign({}, state.data, { ledger: null })) : '';
         state.data = { ledger: keepLedger, tasks: res.tasks, logs: res.logs, leave: res.leave, goals: res.goals, history: res.history, train: res.train || [], settings: res.settings || {},
           slipItems: res.slipItems || [], slips: res.slips || [], rewards: res.rewards || [], redemptions: res.redemptions || [],
-          library: res.library || [], challenges: res.challenges || [], exempts: res.exempts || [],
+          library: res.library || [], challenges: res.challenges || [], exempts: res.exempts || [], events: res.events || [],
           workouts: res.workouts || [], health: res.health || [], screen: res.screen || [], strengthMoves: res.strengthMoves || [], strength: res.strength || [], goalMap: res.goalMap || [] };
         changed = !before || before !== JSON.stringify(Object.assign({}, state.data, { ledger: null }));
         state.rev++;
@@ -212,7 +212,7 @@
       if (e.unauthorized) { toast('暗號不正確，請到設定重新輸入'); state.tab = 'settings'; }
       else if (!e.network && !e.transient) toast(e.message);
       else { changed = false; setSyncErr(syncErrOf(e)); }
-    }).then(function () { if (quiet === true && !changed && !stale) return; render(); celebrate(); if (stale) setTimeout(refresh, 600); });   // the 記錄 data (another spreadsheet) loads when that page or 「記一筆」 opens
+    }).then(function () { setTimeout(evPopup, 400); if (quiet === true && !changed && !stale) return; render(); celebrate(); if (stale) setTimeout(refresh, 600); });   // the 記錄 data (another spreadsheet) loads when that page or 「記一筆」 opens
   }
 
   // Opens the 健康同步 app (v1.9+, SyncNowActivity), which uploads the watch data at once and closes itself.
@@ -339,7 +339,7 @@
   function gameData() {
     var d = state.data;
     return { tasks: d.tasks, logs: d.logs, leave: d.leave, train: dget('train'), slips: dget('slips'), slipItems: dget('slipItems'),
-      redemptions: dget('redemptions'), challenges: dget('challenges'), exempts: dget('exempts'), settings: d.settings || {}, workouts: dget('workouts') };
+      redemptions: dget('redemptions'), challenges: dget('challenges'), exempts: dget('exempts'), settings: d.settings || {}, workouts: dget('workouts'), events: dget('events') };
   }
 
   var gameCache = { rev: -1, today: '', g: null };
@@ -410,11 +410,14 @@
   // Banners for what is new since this phone last looked. The first run only records the current state.
   function celebrate() {
     if (!state.data || !state.data.tasks) return;
+    setTimeout(evAuto, 0);
     var g = game(), seen = LS.get('habit.seen', null);
     var cur = { ach: g.achievements.filter(function (a) { return a.unlocked; }).map(function (a) { return a.id; }), levels: {} };
     SKILLS.forEach(function (s) { cur.levels[s] = g.skills[s].level; });
     var win = winterNow();
     cur.winter = win.steps.filter(function (x) { return x.reached; }).length;
+    var evs = g.events.filter(function (e) { return e.type === 'event' && e.text !== '快閃完成'; }).slice(-60);
+    cur.ev = evs.map(function (e) { return e.date + e.text; });
     if (!seen) { LS.set('habit.seen', cur); return; }
     var items = [];
     g.achievements.forEach(function (a) {
@@ -424,14 +427,15 @@
       if (g.skills[s].level > (seen.levels[s] || 1)) items.push({ icon: '⬆️', text: s + ' 升到 Lv' + g.skills[s].level + '「' + g.skills[s].title + '」' });
     });
     if (seen.winter !== undefined && cur.winter > seen.winter) { var wn = win.steps[cur.winter - 1]; items.unshift({ icon: '❄️', text: '冬季挑戰滿 ' + wn.at + ' 格，解鎖' + (wn.name ? '「' + wn.name + '」！' : '獎勵！去選一個') }); }
+    if (seen.ev) evs.forEach(function (e) { if (seen.ev.indexOf(e.date + e.text) < 0) items.push({ icon: '🎪', text: e.text + (e.coins ? '　+' + e.coins + ' 星幣' : '') }); });
     LS.set('habit.seen', cur);
-    if (items.length > 3) items = [{ icon: '🎉', text: '新增 ' + items.length + ' 項成就與升級，到「成就」頁看看' }];
+    if (items.length > 3) items = [{ icon: '🎉', text: '新增 ' + items.length + ' 項成就、升級與活動獎勵' }];
     items.forEach(function (i) { pushBanner(i.icon, i.text); });
   }
 
   // ---- 免責券: waive one 必做 task on one day ----
 
-  function tickets() { return ticketsLeft(dget('redemptions'), dget('exempts')); }
+  function tickets() { return game().tickets; }
 
   function canExempt(t, date, c) {
     if (isAccumFreq(t.freq) || isBonus(t, date) || !isScheduled(t, date) || isDone(t, date, c.idx) || isExempt(t, date, c.idx) || c.leave[date]) return false;
@@ -459,6 +463,7 @@
   }
 
   function checkTask(t, date, tier, note) {
+    var drunk = isCounterTask(t) ? game().coins.drinks : 0;
     var isNow = date === today(), before = isNow ? game() : null, wasPerfect = isNow ? perfectNow(date) : false;
     setLog(t, date, { tier: tier, minutes: 0, note: note });
     state.rev++;
@@ -470,6 +475,7 @@
     }
     state.pop = pop;
     enqueue('toggle', { date: date, taskId: t.id, done: true, tier: tier, note: note });
+    if (isCounterTask(t) && game().coins.drinks !== drunk) { var dd = game().coins.drinks - drunk; pushBanner('🥤', (dd > 0 ? '−' + dd : '退回 ' + -dd) + ' 星幣・本週 ' + game().drink.week + '/' + game().drink.cap + ' 杯'); }
   }
 
   function uncheckTask(t, date) {
@@ -739,7 +745,7 @@
     }
     return modalShell(t.name, h('div', null,
       h('p', { class: 'muted' }, '這餐有什麼就按一下（按兩下算 2，「−」減少）；沒有特別的就按「普通」。'),
-      row,
+      row, h('p', { class: 'muted' }, drinkText(game().drink)),
       h('div', { class: 'row', style: 'margin-top:14px' },
         h('button', { class: 'btn primary grow', type: 'button', onclick: save }, done ? '更新' : '完成'),
         done ? h('button', { class: 'btn danger', type: 'button', onclick: function () { closeModal(); uncheckTask(t, date); } }, '取消完成') : null,
@@ -961,7 +967,7 @@
     host.textContent = '';
     host.dataset.key = key;
     var c = ctx();
-    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'winter' ? winterModal() : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
+    host.appendChild(m.type === 'counter' ? counterModal(m, c) : m.type === 'options' ? optionsModal(m, c) : m.type === 'tier' ? tierModal(m, c) : m.type === 'train' ? trainModal(m) : m.type === 'manualTrain' ? manualTrainModal(m) : m.type === 'workoutType' ? workoutTypeModal(m) : m.type === 'catchup' ? catchupModal() : m.type === 'strength' ? strengthModal(m) : m.type === 'redeem' ? redeemModal() : m.type === 'squat' ? squatModal(m) : m.type === 'winter' ? winterModal() : m.type === 'evflash' ? flashModal() : m.type === 'evdone' ? flashDoneModal(m) : m.type === 'evnews' ? newsModal(m) : m.type === 'qexp' ? quickExpenseModal(m) : m.type === 'qmeal' ? quickMealModal(m) : minutesModal(m, c));
     var first = host.querySelector('input,button');
     if (first) first.focus();
   }
@@ -1161,6 +1167,272 @@
       h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
   }
 
+  // ---- 活動 (shared/events.js)：全部可加入、可忽略；沒完成就安靜消失 ----
+
+  function coinText(n) { return n < 0 ? '欠 ' + (-n) : String(n); }
+  var evCache = { rev: -1, today: '', ix: null };
+  function evIx() {
+    if (evCache.rev !== state.rev || evCache.today !== today()) evCache = { rev: state.rev, today: today(), ix: evIndex(gameData(), today()) };
+    return evCache.ix;
+  }
+  function evSend(key, kind, tpl, info) {
+    var row = { date: /^[fd]:/.test(key) ? key.slice(2, 12) : today(), ts: stamp(), key: key, kind: kind, tpl: tpl, info: info ? JSON.stringify(info) : '' };
+    state.data.events = dget('events').concat([row]);
+    enqueue('event', { event: { key: key, kind: kind, tpl: tpl, info: row.info } });
+  }
+  function nowMins() { var d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+  // remembered on this phone only: what was waved away or already announced
+  function evSeen(key) { return LS.get('habit.evSeen', []).indexOf(key) >= 0; }
+  function evMark(key) { if (!evSeen(key)) LS.set('habit.evSeen', LS.get('habit.evSeen', []).concat([key]).slice(-60)); }
+
+  function flashOffer() {
+    if (!state.data || !state.data.tasks) return null;
+    var ix = evIx(), part = evPartNow(nowMins()), key = 'f:' + today() + ':' + part, sh = state.flashShift;
+    return evFlashOffer(ix, today(), { mins: nowMins(), library: dget('library'), state: trainStateOn(today()), shift: sh && sh.key === key ? sh.n : 0 });
+  }
+  function flashActive() {
+    var rows = dget('events'), done = {}, out = null;
+    rows.forEach(function (r) { if (r.kind === 'done') done[r.key] = true; });
+    rows.forEach(function (r) { if (r.kind === 'join' && r.key.charAt(0) === 'f' && !done[r.key] && evInfo(r).until > Date.now()) out = r; });
+    return out;
+  }
+  function flashView(tpl, info) {
+    if (info.k === 'mv') {
+      var lib = dget('library').filter(function (r) { return r.move === info.n; })[0] || {};
+      return { icon: '💥', title: info.n + ' ' + info.a + ' ' + info.u, how: '做得到多少算多少，' + info.m + ' 分鐘內完成就好。', help: challengeHelp({ move: info.n, howto: lib.howto, links: lib.links, images: lib.images }) };
+    }
+    if (info.k === 'task') {
+      var t = state.data.tasks.filter(function (x) { return x.id === info.id; })[0];
+      return { icon: t ? iconOf(t) : '🎯', title: t ? t.name : info.n, how: info.m + ' 分鐘內把它勾掉就完成，會自動判定。', task: t };
+    }
+    var x = evTap(tpl) || ['', '⚡', '快閃', '', 0];
+    return { icon: x[1], title: x[2], how: x[3] };
+  }
+  function openFlash() { state.modal = { type: 'evflash', task: { id: 'evflash' }, date: today() }; renderModal(); }
+  function joinFlash(o) {
+    state.modal = null;
+    evSend(o.key, 'join', o.tpl, Object.assign({}, o.info, { until: Date.now() + o.info.m * 60000 }));
+    setTimeout(function () { window.scrollTo(0, 0); }, 80);   // after the browser has kept its place under the new card
+  }
+  function finishFlash(row) {
+    var ym = today().slice(0, 7), before = evAlbumState(evIx(), ym), coins = evFlashCoins(row.key);
+    state.modal = null;
+    state.pop = { id: '', text: '', confetti: true };
+    evSend(row.key, 'done', row.tpl, null);
+    var after = evAlbumState(evIx(), ym), piece = after.n > before.n ? after.items[after.open[after.n - 1]] : '';
+    state.modal = { type: 'evdone', task: { id: row.key }, date: today(), coins: coins, piece: piece, album: after };
+    renderModal();
+  }
+  // a flash that asks for one of your tasks finishes by itself once the task is ticked
+  function evAuto() {
+    if (!state.data || !state.data.tasks) return;
+    var a = flashActive(), info = a && evInfo(a);
+    if (!a || info.k !== 'task' || state.modal) return;
+    var t = state.data.tasks.filter(function (x) { return x.id === info.id; })[0];
+    if (t && isDone(t, a.key.slice(2, 12), ctx().idx)) finishFlash(a);
+  }
+
+  var evTimer = null;
+  function evTicker() {
+    if (evTimer) return;
+    evTimer = setInterval(function () {
+      var el = document.getElementById('ev-timer'), a = flashActive();
+      if (!a) { clearInterval(evTimer); evTimer = null; if (el) render(); return; }
+      evAuto();
+      if (el) el.textContent = fmtTime(Math.max(0, Math.ceil((evInfo(a).until - Date.now()) / 1000)));
+    }, 1000);
+  }
+  function flashCard(a) {
+    var info = evInfo(a), v = flashView(a.tpl, info);
+    evTicker();
+    return h('div', { class: 'card evflash' },
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'evtag' }, '⚡ 快閃進行中'), h('div', { class: 'name' }, v.icon + ' ' + v.title)), h('div', { id: 'ev-timer', class: 'evtime' }, fmtTime(Math.max(0, Math.ceil((info.until - Date.now()) / 1000))))),
+      h('div', { class: 'muted' }, v.how),
+      v.help && v.help.length ? h('details', null, h('summary', null, '怎麼做'), v.help) : null,
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        info.k === 'task' ? h('span', { class: 'grow muted' }, '勾掉下面的任務就會自動完成') : h('button', { class: 'btn primary grow', type: 'button', onclick: function () { finishFlash(a); } }, '完成了')));
+  }
+  function flashModal() {
+    var o = flashOffer();
+    if (!o) return modalShell('快閃', h('div', null, h('p', { class: 'muted' }, '這一個已經過去了，下一個很快就來。'), h('button', { class: 'btn', type: 'button', style: 'width:100%', onclick: closeModal }, '關閉')));
+    var v = flashView(o.tpl, o.info);
+    return modalShell('⚡ 快閃！', h('div', { class: 'evpop' },
+      h('div', { class: 'evbig' + (PREFS.anim ? ' in' : ''), 'aria-hidden': 'true' }, v.icon),
+      h('div', { class: 'evtitle' }, v.title), h('p', null, v.how),
+      v.help && v.help.length ? h('details', null, h('summary', null, '怎麼做'), v.help) : null,
+      h('p', { class: 'muted' }, '按「加入」後有 ' + o.info.m + ' 分鐘。獎勵：❓（完成才揭曉）'),
+      h('button', { class: 'btn primary', type: 'button', style: 'width:100%', onclick: function () { joinFlash(o); } }, '加入'),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'btn grow', type: 'button', onclick: function () { var s = state.flashShift; state.flashShift = { key: o.key, n: (s && s.key === o.key ? s.n : 0) + 1 }; redrawModal(); } }, '🎲 換一個'),
+        h('button', { class: 'btn grow', type: 'button', onclick: closeModal }, '這次略過'))));
+  }
+  function flashDoneModal(m) {
+    var al = m.album;
+    return modalShell('完成！', h('div', { class: 'evpop' },
+      h('div', { class: 'evbig' + (PREFS.anim ? ' in' : ''), 'aria-hidden': 'true' }, m.piece || '⭐'),
+      h('div', { class: 'evtitle' }, '+' + m.coins + ' 星幣' + (m.coins >= 6 ? '　大獎！' : '')),
+      h('p', { class: 'muted' }, m.piece ? '收集冊「' + al.name + '」翻開新的一格（' + al.n + '/' + al.items.length + '）' : '這個月的收集冊已經全部翻開了'),
+      h('button', { class: 'btn primary', type: 'button', style: 'width:100%', onclick: closeModal }, '收下')));
+  }
+
+  // ---- the longer ones: season trip, month board, week jar, weekend ----
+  function evCurrent(t) {
+    var d = today(), wk = evMonday(d), key = t === 's' ? 's:' + evQuarter(d) : t === 'm' ? 'm:' + monthKey(d) : t === 'w' ? 'w:' + wk : 'e:' + addDays(wk, 4);
+    if (t === 'e' && weekdayOf(d) < 5) return null;
+    if ((t === 'w' || t === 'e') && wk < '2027-01-04') return null;
+    var ix = evIx(), row = ix.join[key];
+    if (row) return { key: key, tpl: row.tpl, row: row, joined: true };
+    var o = t === 's' ? evTripOffer(d) : t === 'm' ? evBoardOffer(ix, monthKey(d)) : t === 'w' ? evWeekOffer(ix, wk) : evEndOffer(ix, addDays(wk, 4));
+    return o ? { key: key, tpl: o.tpl, info: o.info, row: { key: key, kind: 'join', tpl: o.tpl, info: JSON.stringify(o.info) }, joined: false } : null;
+  }
+  function daysLeftText(end) { var n = daysBetween(today(), end); return n <= 0 ? '今天結束' : '還有 ' + n + ' 天'; }
+  function joinBtn(e, what) {
+    return e.joined ? null : h('button', { class: 'btn primary', type: 'button', style: 'width:100%;margin-top:10px', onclick: function () { state.modal = null; evMark(e.key); evSend(e.key, 'join', e.tpl, e.info); toast('已加入，進度會自動算'); } }, what || '加入');
+  }
+  function jarNode(w, coins) {
+    var top = w.g[w.g.length - 1] || 1;
+    return h('div', { class: 'evjar' },
+      h('div', { class: 'evtube', 'aria-hidden': 'true' }, h('i', { style: 'height:' + Math.min(100, Math.round(w.n / top * 100)) + '%' }),
+        w.g.map(function (g) { return h('u', { style: 'bottom:' + Math.round(g / top * 100) + '%' }); })),
+      h('div', { class: 'grow' }, w.g.map(function (g, i) { return h('div', { class: 'evstep' + (w.hit[i] ? ' on' : '') }, (w.hit[i] ? '✓ ' : '') + g + ' ' + w.metric.unit, h('span', null, '⭐ ' + coins[i])); }).reverse()));
+  }
+  function evBody(t, e) {
+    var ix = evIx();
+    if (t === 's') {
+      var s = evTripState(ix, e.row), play = playOf(), nx = s.steps.filter(function (x) { return !x.date; })[0];
+      return h('div', null,
+        h('p', { class: 'muted' }, '平常的打卡就會讓你前進。走到哪裡都算數，' + daysLeftText(s.end) + '。'),
+        h('div', { class: 'evtrip' }, s.steps.map(function (x, i) { return h('div', { class: 'evstop' + (x.date ? ' on' : '') }, h('b', { 'aria-hidden': 'true' }, x.date ? s.trip.stops[i] : '❔'), h('small', null, x.at), h('small', null, x.ticket ? '🎫' : '⭐' + x.coins)); })),
+        h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.min(100, Math.round(s.n / s.steps[s.steps.length - 1].at * 100)) + '%' })),
+        h('div', { class: 'muted', style: 'margin-top:6px' }, s.trip.icon + ' 目前 ' + s.n + ' 點' + (nx ? '，再 ' + (nx.at - s.n) + ' 點到下一站' : '，全程走完了！')),
+        h('button', { class: 'btn small', type: 'button', style: 'margin-top:8px', onclick: function () {
+          var v = prompt('走到終點時想送自己什麼？（30 字內，可留空）', play.grand); if (v === null) return;
+          savePlay(function (p) { p.grand = v.trim().slice(0, 30); });
+        } }, '🎁 終點獎勵：' + (play.grand || '自己填一個')));
+    }
+    if (t === 'm') {
+      var b = evBoardState(ix, e.row), n = b.lines.filter(Boolean).length;
+      return h('div', null, h('p', { class: 'muted' }, '連成一條線就有 ⭐ ' + EV_LINE_COINS + '，全部點亮再加 ⭐ ' + EV_BOARD_COINS + '。從 1 號開始算，' + daysLeftText(b.end) + '。'),
+        h('div', { class: 'evboard' }, b.cells.map(function (c) { return h('div', { class: 'evcell' + (c.at ? ' on' : '') }, h('b', { 'aria-hidden': 'true' }, c.metric.icon), h('span', null, c.metric.what), h('small', null, Math.min(c.n, c.goal) + '/' + c.goal + ' ' + c.metric.unit)); })),
+        h('div', { class: 'muted' }, n ? '已連成 ' + n + ' 條線' : '還沒有連線，不急'));
+    }
+    var w = evWeekState(ix, e.row);
+    return h('div', null, h('p', null, w.metric.what + '，' + daysLeftText(w.end) + '。'), jarNode(w, t === 'w' ? EV_WEEK_COINS : EV_END_COINS), h('div', { class: 'muted' }, '目前 ' + w.n + ' ' + w.metric.unit));
+  }
+  function evTitle(t, e) {
+    if (t === 's') { var s = evTripOf(e.key); return s.icon + ' ' + s.name; }
+    if (t === 'm') return '🔳 ' + (+e.key.slice(7)) + ' 月九宮格';
+    var m = evMetric(e.tpl);
+    return m.icon + ' ' + (t === 'e' ? '週末限定：' : '') + m.name;
+  }
+  var EV_KIND = { s: '本季', m: '本月', w: '本週', e: '週末' };
+  function newsModal(m) {
+    var e = evCurrent(m.ev);
+    if (!e) return modalShell('活動', h('button', { class: 'btn', type: 'button', onclick: closeModal }, '關閉'));
+    return modalShell('🎪 ' + EV_KIND[m.ev] + '活動', h('div', null, h('div', { class: 'evtitle' }, evTitle(m.ev, e)), evBody(m.ev, e), joinBtn(e),
+      h('button', { class: 'btn', type: 'button', style: 'width:100%;margin-top:8px', onclick: closeModal }, e.joined ? '關閉' : '先不用')));
+  }
+
+  // At most one thing pops up: a flash not seen yet, otherwise one new longer event per visit. Never over typing or another sheet.
+  var evNewsAt = 0;
+  function evPopup() {
+    if (!state.cfg || !state.data || !state.data.tasks || today() < EV_FROM || document.hidden || state.busy) return;
+    var ix = evIx(), fresh = loadInfo && Date.now() - loadInfo.at < 10 * 60000;
+    if (fresh && !ix.join['d:' + today()] && !state.queue.length) { var lucky = evLuckyOffer(ix, today()); if (lucky) evSend(lucky.key, 'join', lucky.tpl, null); }
+    if (!fresh || !PREFS.eventPop || state.tab !== 'today' || state.date !== today() || state.modal || state.editing || state.challenge || (state.quick && state.quick.start) || unsavedText()) return;
+    if (document.getElementById('launch')) { setTimeout(evPopup, 1500); return; }
+    if (flashActive()) return;
+    var o = flashOffer();
+    if (o && !evSeen(o.key)) { evMark(o.key); openFlash(); return; }
+    if (Date.now() - evNewsAt < 30 * 60000) return;
+    var t = ['s', 'm', 'w', 'e'].filter(function (x) { var e = evCurrent(x); return e && !e.joined && !evSeen(e.key); })[0];
+    if (!t) return;
+    evNewsAt = Date.now();
+    evMark(evCurrent(t).key);
+    state.modal = { type: 'evnews', task: { id: t }, date: today(), ev: t }; renderModal();
+  }
+
+  function luckyNow() {
+    var ix = evIx(), r = ix.join['d:' + today()], t = r && state.data.tasks.filter(function (x) { return x.id === r.tpl; })[0];
+    return t ? { task: t, done: isDone(t, today(), ctx().idx) } : null;
+  }
+  // 今日頁：進行中的快閃＋一張小卡
+  function evToday() {
+    if (today() < EV_FROM) return [];
+    var a = flashActive(), o = a ? null : flashOffer(), l = luckyNow(), g = game(), chips = [];
+    if (o) chips.push(h('button', { class: 'chip evchip hot', type: 'button', onclick: openFlash }, '⚡ 有快閃'));
+    ['w', 'e', 'm', 's'].forEach(function (t) {
+      var e = evCurrent(t), txt;
+      if (!e || !e.joined) return;
+      if (t === 's') { var s = evTripState(evIx(), e.row), nx = s.steps.filter(function (x) { return !x.date; })[0]; txt = s.trip.icon + ' ' + s.n + (nx ? '/' + nx.at : ' 抵達'); }
+      else if (t === 'm') { var b = evBoardState(evIx(), e.row); txt = '🔳 ' + b.cells.filter(function (c) { return c.at; }).length + '/9'; }
+      else { var w = evWeekState(evIx(), e.row), n = w.g.filter(function (x, i) { return !w.hit[i]; })[0]; txt = w.metric.icon + ' ' + w.n + (n ? '/' + n : ' ✓'); }
+      chips.push(h('button', { class: 'chip evchip', type: 'button', onclick: function () { state.modal = { type: 'evnews', task: { id: t }, date: today(), ev: t }; renderModal(); } }, txt));
+    });
+    var wish = wishNow(g);
+    return [a ? flashCard(a) : null, h('div', { class: 'card evcard' },
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, chips.length ? chips : h('span', { class: 'muted' }, '有空再來看看')), h('button', { class: 'btn small', type: 'button', onclick: function () { goTab('events'); } }, '🎪 活動')),
+      l ? h('div', { class: l.done ? 'muted' : '' }, '🍀 今天的幸運任務：' + l.task.name + (l.done ? ' ✓ +' : '　+') + EV_LUCKY_COINS + ' ⭐') : null,
+      wish ? h('div', null, h('div', { class: 'muted' }, '🎯 ' + wish.name + '　' + (wish.left > 0 ? '還差 ' + wish.left + ' ⭐' : '可以換了！')), h('div', { class: 'bar thin' }, h('i', { style: 'width:' + wish.pct + '%' }))) : null,
+      g.drink.started ? h('div', { class: 'muted' }, drinkText(g.drink)) : null)].filter(Boolean);
+  }
+
+  function renderEvents() {
+    var nodes = [h('h1', null, '活動'), h('p', { class: 'muted' }, '想參加再加入。沒加入或沒完成都不會扣任何東西，進度會自動從打卡算。')], a = flashActive(), o = a ? null : flashOffer(), l = luckyNow();
+    if (a) nodes.push(flashCard(a));
+    else if (o) { var v = flashView(o.tpl, o.info); nodes.push(h('div', { class: 'card evflash' }, h('div', { class: 'evtag' }, '⚡ 現在的快閃'), h('div', { class: 'row' }, h('div', { class: 'grow name' }, v.icon + ' ' + v.title), h('button', { class: 'btn primary', type: 'button', onclick: openFlash }, '看看')))); }
+    if (l) nodes.push(h('div', { class: 'card' }, h('div', { class: 'name' }, '🍀 今天的幸運任務'), h('div', { class: 'muted' }, l.task.name + (l.done ? '　✓ 完成，+' : '　今天做了多 ') + EV_LUCKY_COINS + ' ⭐')));
+    ['w', 'e', 'm', 's'].forEach(function (t) {
+      var e = evCurrent(t);
+      if (e) nodes.push(h('h2', null, EV_KIND[t] + '　' + evTitle(t, e)), h('div', { class: 'card' }, evBody(t, e), joinBtn(e)));
+    });
+    var al = evAlbumState(evIx(), monthKey(today())), nx = al.steps.filter(function (x) { return !x.date; })[0];
+    nodes.push(h('h2', null, '收集冊　' + al.name), h('div', { class: 'card' },
+      h('div', { class: 'evalbum' }, al.items.map(function (x, i) { return h('span', { class: al.open.indexOf(i) >= 0 ? 'on' : '' }, al.open.indexOf(i) >= 0 ? x : '？'); })),
+      h('div', { class: 'muted' }, al.n + '/' + al.items.length + (nx ? '　再 ' + (nx.at - al.n) + ' 格 ⭐ ' + nx.coins : '　全部翻開了！') + '。完成快閃、達成每週或週末的一段就翻一格，每月換新主題。')));
+    var olds = {};
+    dget('events').forEach(function (r) { if (r.kind === 'done' && r.key.slice(2, 9) < monthKey(today())) olds[r.key.slice(2, 9)] = true; });
+    var list = Object.keys(olds).sort().reverse().map(function (ym) { var x = evAlbumState(evIx(), ym); return h('div', { style: 'margin:6px 0' }, h('b', null, ym.slice(0, 4) + '/' + (+ym.slice(5)) + ' ' + x.name + ' ' + x.n + '/' + x.items.length), h('div', null, x.open.map(function (i) { return x.items[i]; }).join(' '))); });
+    if (list.length) nodes.push(h('details', { class: 'card' }, h('summary', null, '以前的收集冊'), list));
+    return nodes;
+  }
+
+  // ---- play settings: drink limit, wish, season reward ----
+  function playOf() { return playSaved((state.data.settings || {}).play) || playSaved(''); }
+  function savePlay(change, okText) {
+    var st = state.data.settings = state.data.settings || {}, old = st.play || '', p = playOf();
+    change(p);
+    var value = JSON.stringify(p);
+    function show(v) { (state.data.settings = state.data.settings || {}).play = v; state.rev++; LS.set('habit.data', state.data); render(); if (state.modal) redrawModal(); }
+    show(value);
+    api('setSetting', { key: 'play', value: value }).then(function () { toast(okText || '已儲存'); }).catch(function (e) { show(old); toast(e.network ? '需要網路，沒有存到' : e.message); });
+  }
+  function wishNow(g) {
+    var id = playOf().wish, r = id && dget('rewards').filter(function (x) { return x.id === id && x.active && x.cost > 0; })[0];
+    return r ? { name: r.name, left: r.cost - g.coins.balance, pct: Math.max(0, Math.min(100, Math.round(g.coins.balance / r.cost * 100))) } : null;
+  }
+  function drinkText(d) {
+    if (!d.started) return '🥤 ' + md(DRINK_FROM) + ' 起含糖飲料會扣星幣：每杯 ' + DRINK_COST + '，超過每週 ' + d.cap + ' 杯的每杯 ' + DRINK_COST * 2;
+    return '🥤 本週 ' + d.week + '/' + d.cap + ' 杯・下一杯 −' + d.next + ' ⭐';
+  }
+  function playCard(g) {
+    var p = playOf(), d = g.drink, opts = [], rewards = dget('rewards').filter(function (r) { return r.active && r.cost > 0; });
+    for (var i = 0; i <= 14; i++) opts.push(i);
+    var plan = p.caps.length ? p.caps[p.caps.length - 1] : null, shown = plan ? plan[1] : d.cap;
+    var cap = h('select', { id: 'drinkcap', 'aria-label': '每週含糖飲料上限', onchange: function () {
+      var n = parseInt(cap.value, 10), from = drinkCapSet(playOf(), today(), n, d.week);
+      savePlay(function (x) { drinkCapSet(x, today(), n, d.week); }, '上限改成 ' + n + ' 杯，從 ' + md(from) + ' 那週起算');
+    } }, opts.map(function (n) { return h('option', { value: String(n), selected: n === shown }, n + ' 杯'); }));
+    var wish = h('select', { id: 'wish', 'aria-label': '想換的東西', onchange: function () { savePlay(function (x) { x.wish = wish.value; }); } },
+      [h('option', { value: '', selected: !p.wish }, '還沒選')].concat(rewards.map(function (r) { return h('option', { value: r.id, selected: r.id === p.wish }, r.name + '（⭐ ' + r.cost + '）'); })));
+    return h('div', { class: 'card' },
+      h('div', { class: 'name' }, '🥤 含糖飲料'), h('div', { class: 'muted' }, drinkText(d)),
+      h('label', { class: 'f', for: 'drinkcap' }, '每週上限'), cap,
+      plan && plan[0] > today() ? h('div', { class: 'muted' }, md(plan[0]) + ' 起改成 ' + plan[1] + ' 杯') : null,
+      h('div', { class: 'muted' }, '在飲食紀錄按 🥤 就自動扣，一杯 ' + DRINK_COST + '，超過上限的每杯 ' + DRINK_COST * 2 + '。不夠就先欠著，之後賺到的會自動補上。改上限時，這週還沒喝就馬上生效，喝過了就下週一生效。' + (g.coins.drinks ? '到目前共扣 ' + g.coins.drinks + '。' : '')),
+      h('label', { class: 'f', for: 'wish' }, '🎯 想換的東西（今日頁顯示進度）'), wish);
+  }
+
   function renderToday() {
     var ban = syncBannerNode();
     return (ban ? [ban] : []).concat(renderTodayHabits(), roadmapTodayCard() || []);
@@ -1205,13 +1477,22 @@
       nodes.push(h('p', { class: 'muted' }, '這天可以補登：補的點數和當天打勾完全一樣。'));
     }
     if (isToday && !onLeave) { var qk = quickCard(date); nodes.splice(qk.classList.contains('moved') ? 2 : 1, 0, qk); }   // on top until you have moved today, then one line under the summary
+    if (isToday) evToday().reverse().forEach(function (n) { nodes.splice(1, 0, n); });
     if (onLeave) nodes.push(h('p', { class: 'muted' }, '請假日不提醒，也不計入完成率。'));
     if (!onLeave) nodes.push(dayStateBar(date));
-    groupBySlot(daily, c, date, nodes);
-    if (accum.length) {
+    // 加分任務很久沒做就先收起來，不佔版面；被抽中幸運任務或快閃的照樣顯示
+    var act = isToday && flashActive(), lucky = isToday && luckyNow(), keep = {};
+    if (act) keep[evInfo(act).id] = true;
+    if (lucky) keep[lucky.task.id] = true;
+    function rare(t) { return !keep[t.id] && rareTask(t, date, c.idx); }
+    groupBySlot(daily.filter(function (t) { return !rare(t); }), c, date, nodes);
+    var accumNow = accum.filter(function (t) { return !rare(t); }), hid = daily.concat(accum).filter(rare);
+    if (accumNow.length) {
       nodes.push(h('h2', { id: 'accum' }, '累計目標'));
-      accum.forEach(function (t) { nodes.push(accumItem(t, c, date)); });
+      accumNow.forEach(function (t) { nodes.push(accumItem(t, c, date)); });
     }
+    if (hid.length) nodes.push(h('details', { class: 'rare', open: !!state.rareOpen, ontoggle: function (ev) { state.rareOpen = ev.target.open; } }, h('summary', { class: 'slothead' }, '最近較少做的 ' + hid.length + ' 項（加分）'),
+      hid.map(function (t) { return isAccumFreq(t.freq) ? accumItem(t, c, date) : taskItem(t, c, date); })));
     if (!daily.length && !accum.length) nodes.push(h('p', { class: 'muted' }, '這天沒有任務。到「任務」頁新增。'));
     return nodes;
   }
@@ -1219,7 +1500,7 @@
   function gainLine() {
     var g = game(), pts = 0;
     SKILLS.forEach(function (s) { pts += g.skills[s].gain; });
-    return h('div', { class: 'gainline' }, h('span', null, '今天 +' + fmtPts(pts) + ' 技能點'), h('span', null, '⭐ ' + g.coins.balance));
+    return h('div', { class: 'gainline' }, h('span', null, '今天 +' + fmtPts(pts) + ' 技能點'), h('span', null, '⭐ ' + coinText(g.coins.balance)));
   }
 
   // ---- 限時挑戰 ----
@@ -1975,7 +2256,7 @@
 
   // ---- 更多 (the pages that used to be separate tabs) ----
 
-  var SUB_PAGES = ['ledger', 'game', 'rewards', 'dreams', 'map', 'tasks', 'plan', 'settings'];
+  var SUB_PAGES = ['ledger', 'game', 'rewards', 'events', 'dreams', 'map', 'tasks', 'plan', 'settings'];
   function navTabOf(tab) { return SUB_PAGES.indexOf(tab) >= 0 ? 'more' : tab; }
 
   function goTab(tab) {
@@ -1988,6 +2269,7 @@
   function renderMore() {
     var items = [
       ['ledger', '📒', '記錄', '記帳、餐費、日記、預算'],
+      ['events', '🎪', '活動', '想參加再加入，沒完成也沒關係'],
       ['game', '🏅', '成就', '技能等級、本月打卡、成就徽章'],
       ['rewards', '⭐', '星幣與兌換', '星幣餘額、兌換獎勵、免責券、兌換紀錄'],
       ['dreams', '🌠', '夢想', '50 夢想清單與自動進度（資料在「50夢想」試算表）'],
@@ -2057,7 +2339,7 @@
   function mealDietBox(d, date) {
     var x = mealDiet(d, date);
     return x && h('div', { class: 'mealdiet' }, h('div', { class: 'muted', style: 'margin:12px 0 6px' }, d.meal + '飲食狀態（可不按；按「記下這餐」才存）'),
-      counterRow(x.task, x.counts, function () { x.touched = true; }));
+      counterRow(x.task, x.counts, function () { x.touched = true; }), h('div', { class: 'muted' }, drinkText(game().drink)));
   }
   function saveMealDiet(x) {
     if (!x || !x.touched) return;
@@ -2535,7 +2817,7 @@
             .catch(function (e) { toast(e.network ? '兌換需要網路' : e.message); });
         } }, can ? '兌換' : '星幣不夠'));
     }) : [h('p', { class: 'muted' }, '還沒有可兌換的獎勵。到試算表「獎勵」分頁填寫名稱和星幣數，並把「啟用」改成 TRUE。')];
-    return modalShell('兌換獎勵（⭐ ' + g.coins.balance + '）', h('div', null,
+    return modalShell('兌換獎勵（⭐ ' + coinText(g.coins.balance) + '）', h('div', null,
       h('p', { class: 'muted' }, '獎勵是額外的犒賞，不是許可證：玩樂（電影、遊戲、出去玩）隨時可以做，不需要兌換。'), list, h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn grow', onclick: closeModal }, '關閉'))));
   }
 
@@ -2736,10 +3018,11 @@
       h('h1', null, '星幣與兌換'),
       h('div', { class: 'card coinbox' },
         h('div', { class: 'row' },
-          h('div', { class: 'grow' }, h('div', { class: 'big' }, '⭐ ', h('b', null, g.coins.balance)), h('div', { class: 'muted' }, '累計賺到 ' + g.coins.earned + '，已兌換 ' + g.coins.spent)),
+          h('div', { class: 'grow' }, h('div', { class: 'big' }, '⭐ ', h('b', null, coinText(g.coins.balance))), h('div', { class: 'muted' }, '累計賺到 ' + g.coins.earned + '，已兌換 ' + g.coins.spent + (g.coins.drinks ? '，含糖飲料 ' + g.coins.drinks : ''))),
           h('button', { class: 'btn primary', onclick: function () { state.modal = { type: 'redeem', task: { id: 'redeem' }, date: t0 }; renderModal(); } }, '兌換獎勵')),
         h('div', { class: 'muted', style: 'margin-top:8px' }, '🎫 免責券 ' + g.tickets + ' 張（到「今日」頁，在要抵免的必做任務旁按 🎫）'))
     ];
+    nodes.push(playCard(g));
     var reds = dget('redemptions').slice().reverse();
     nodes.push(h('h2', null, '兌換紀錄'));
     if (!reds.length) nodes.push(h('p', { class: 'muted' }, '還沒有兌換過。'));
@@ -3098,7 +3381,7 @@
   // ---- settings ----
 
   // ---- 頁面使用次數：只存在這支手機（habit.usage），不上傳；設定頁最底下可看與清除 ----
-  var USAGE_LABELS = { today: '今日', train: '訓練', effort: '努力', health: '健康', more: '更多', ledger: '記錄', game: '成就', rewards: '星幣與兌換', dreams: '夢想', map: '冒險地圖', tasks: '任務', plan: '月/季', settings: '設定' };
+  var USAGE_LABELS = { today: '今日', train: '訓練', effort: '努力', health: '健康', more: '更多', ledger: '記錄', game: '成就', rewards: '星幣與兌換', events: '活動', dreams: '夢想', map: '冒險地圖', tasks: '任務', plan: '月/季', settings: '設定' };
   var usageLastTab = null;
   function usageTouch(tab) {
     if (tab === usageLastTab) return;
@@ -3160,7 +3443,7 @@
         return h('label', { class: 'row f' }, h('input', { type: 'checkbox', checked: !!PREFS[key], onchange: function (ev) { PREFS[key] = ev.target.checked; savePrefs(); } }), h('span', null, ' ' + label, h('span', { class: 'muted' }, hint ? '　' + hint : '')));
       };
       nodes.push(h('h2', null, '回饋'));
-      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
+      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('eventPop', '活動自動跳出', '關掉後活動還在，只是不會自己跳出來'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
       if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開'), phoneSyncInfo ? h('div', { class: 'muted' }, phoneSyncText(phoneSyncInfo)) : null));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
@@ -3376,7 +3659,7 @@
     usageTouch(tab);
     var nodes;
     if (tab !== 'settings' && !state.data) nodes = [h('p', { class: 'muted' }, '載入中…（第一次需要網路）')];
-    else nodes = withBack(tab, tab === 'today' ? renderToday() : tab === 'ledger' ? renderLedger() : tab === 'train' ? renderTrain() : tab === 'effort' ? renderEffort() : tab === 'health' ? renderHealth() : tab === 'more' ? renderMore() : tab === 'game' ? renderGame() : tab === 'rewards' ? renderRewards() : tab === 'dreams' ? renderDreams() : tab === 'map' ? renderMap() : tab === 'tasks' ? renderTasks() : tab === 'plan' ? renderPlan() : renderSettings());
+    else nodes = withBack(tab, tab === 'today' ? renderToday() : tab === 'ledger' ? renderLedger() : tab === 'train' ? renderTrain() : tab === 'effort' ? renderEffort() : tab === 'health' ? renderHealth() : tab === 'more' ? renderMore() : tab === 'game' ? renderGame() : tab === 'rewards' ? renderRewards() : tab === 'events' ? renderEvents() : tab === 'dreams' ? renderDreams() : tab === 'map' ? renderMap() : tab === 'tasks' ? renderTasks() : tab === 'plan' ? renderPlan() : renderSettings());
     var focusId = document.activeElement && document.activeElement.id;
     var keepY = window.scrollY;
     view.textContent = '';
@@ -3398,7 +3681,8 @@
   });
   document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && state.modal) closeModal(); });
   window.addEventListener('online', function () { refresh(); });
-  setInterval(function () { kickFlush(); updateSyncBanner(); }, 10000);   // retry the queue on its own; also lets the banner appear once an entry has waited past the grace period
+  setInterval(function () { kickFlush(); updateSyncBanner(); }, 10000);
+  setInterval(evPopup, 60000);   // the app may be open when a new one starts   // retry the queue on its own; also lets the banner appear once an entry has waited past the grace period
   // A tab that stays open and visible (desktop browser) never gets a visibilitychange, so changes made on the phone would not show up:
   // pull again when the window regains focus and once a minute, but only when nothing is being typed or shown over the page.
   window.addEventListener('focus', function () { kickFlush(); if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(true); });

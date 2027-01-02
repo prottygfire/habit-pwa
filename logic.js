@@ -1,4 +1,4 @@
-// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, budget.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, quickstart.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
+// GENERATED from shared/logic.js, game.js, insights.js, ledger.js, budget.js, dreams.js, diet.js, diary_habit.js, history.js, effort.js, trainplan.js, roadmap.js, nav.js, squat.js, quickstart.js, events.js, sync.js and usage.js by build.py. Edit the sources, not this copy.
 // Pure habit logic. Single source of truth: build.py copies this to gas/Logic.gs and web/logic.js.
 // Runs in Apps Script (V8), browsers and tests. No Date.now / time zones: callers pass 'YYYY-MM-DD' and 'HH:MM'.
 //
@@ -657,6 +657,7 @@ if (typeof module !== 'undefined' && module.exports) {
 //   slipItems:   {id, name, icon, active}
 //   redemptions: {date, rewardId, name, cost}
 //   challenges:  {date, move, level, result ('成功'|'失敗'|'放棄')}
+//   events:      see events.js
 
 var SKILLS = ['體能', '健康', '財商', '學習', '關係'];
 
@@ -795,14 +796,20 @@ var ACHIEVEMENTS = [
   { id: 'we2', cat: '假日', name: '假日早起', desc: '連續 2 個假日早上 12 點前完成晨間鍛鍊', coins: 5, test: function (S) { return S.weekendRun >= 2; } },
   { id: 'we4', cat: '假日', name: '假日不賴床', desc: '連續 4 個假日早上 12 點前完成晨間鍛鍊', coins: 10, test: function (S) { return S.weekendRun >= 4; } },
   { id: 'we8', cat: '假日', name: '假日戰士', desc: '連續 8 個假日早上 12 點前完成晨間鍛鍊', coins: 20, test: function (S) { return S.weekendRun >= 8; } },
+  { id: 'ev1', cat: '活動', name: '第一次加入', desc: '完成第一個快閃', coins: 3, test: function (S) { return S.evFlash >= 1; } },
+  { id: 'ev20', cat: '活動', name: '閃電俠', desc: '快閃累計完成 20 個', coins: 8, test: function (S) { return S.evFlash >= 20; } },
+  { id: 'ev60', cat: '活動', hidden: true, name: '雷神', desc: '快閃累計完成 60 個', coins: 15, test: function (S) { return S.evFlash >= 60; } },
+  { id: 'evline', cat: '活動', name: '連成一線', desc: '九宮格第一次連成一線', coins: 5, test: function (S) { return S.evLines >= 1; } },
+  { id: 'evalbum', cat: '活動', hidden: true, name: '收藏家', desc: '收集冊第一次全部翻開', coins: 10, test: function (S) { return S.evAlbums >= 1; } },
   { id: 'hid1', cat: '隱藏', hidden: true, name: '早鳥', desc: '早上 6 點前完成晨間鍛鍊', coins: 5, test: function (S) { return S.early; } },
   { id: 'hid2', cat: '隱藏', hidden: true, name: '滿分一天', desc: '一天內必做和加分全部完成', coins: 8, test: function (S) { return S.fullDay; } },
   { id: 'hid3', cat: '隱藏', hidden: true, name: '七天全勤', desc: '連續 7 天達標，而且沒用請假日', coins: 8, test: function (S) { return S.noLeave7; } }
 ];
 
 // 免責券 owned = redeemed rewards of type 免責券 minus the waivers already used.
-function ticketsLeft(redemptions, exempts) {
-  var bought = 0;
+// extra: tickets won in 活動 (events.js).
+function ticketsLeft(redemptions, exempts, extra) {
+  var bought = extra || 0;
   (redemptions || []).forEach(function (r) { if (r.type === '免責券') bought++; });
   return Math.max(0, bought - (exempts || []).length);
 }
@@ -813,7 +820,7 @@ function emptyGame_(today) {
     skills[s] = { sp: 0, level: 1, title: skillTitle(s, 1), tier: tierName(1), frame: '', levelStart: 0, nextAt: levelCum(2), toNext: levelCum(2), gain: 0 };
   });
   return {
-    today: today, skills: skills, totalLevel: 5, totalTitle: totalTitle(5), coins: { earned: 0, spent: 0, balance: 0, gain: 0 }, events: [],
+    today: today, skills: skills, totalLevel: 5, totalTitle: totalTitle(5), coins: { earned: 0, spent: 0, balance: 0, drinks: 0, gain: 0 }, events: [],
     achievements: ACHIEVEMENTS.map(function (a) { return { id: a.id, cat: a.cat, name: a.name, desc: a.desc, coins: a.coins, hidden: !!a.hidden, unlocked: false, date: '' }; }),
     streak: { current: 0, best: 0 }, perfectCount: 0, qualifiedTotal: 0, tickets: 0,
     month: { key: monthKey(today), qualified: 0, leave: 0, days: daysInMonth_(monthKey(today)) }, clean: []
@@ -846,7 +853,7 @@ function cleanDayOf_(name, tasks, dayLogs, d, today, idx) {
 
 function computeGame(data, today) {
   var tasks = data.tasks || [], logs = data.logs || [], train = data.train || [], leaveArr = data.leave || [];
-  var slips = data.slips || [], items = data.slipItems || [], reds = data.redemptions || [], chs = data.challenges || [];
+  var slips = data.slips || [], items = data.slipItems || [], reds = data.redemptions || [], chs = (data.challenges || []).concat(evMoves(data));
   var settings = data.settings || {};
   var idx = indexLogs(logs, data.exempts || [], extrasFrom(train, data.settings)), leave = indexLeave(leaveArr);
   var byId = {};
@@ -855,14 +862,14 @@ function computeGame(data, today) {
   var chBy = groupBy_(chs, 'date'), redBy = groupBy_(reds, 'date');
   var workBy = groupBy_(data.workouts || [], 'date');
   var covHits = parseDreamCovHits(settings.dreamCov);
-  var moved = moveDays(data);
+  var moved = moveDays(data), wins = eventWins(data, today), drinks = drinkSpend(data, today);
 
   var first = '';
   function lower_(d) { if (d && (!first || d < first)) first = d; }
   logs.forEach(function (l) { lower_(l.date); });
   train.forEach(function (r) { lower_(r.date); });
   tasks.forEach(function (t) { lower_(t.since); });
-  if (!first) return emptyGame_(today);
+  if (!first) { var none = emptyGame_(today); none.drink = drinks; none.tickets = wins.tickets; return none; }
   var floor = addDays(today, -GAME_LOOKBACK_DAYS);
   var start = first < floor ? floor : first;
 
@@ -892,7 +899,7 @@ function computeGame(data, today) {
     streak: 0, perfectCount: 0, perfectStreak: 0, weekQual: 0, weekRun: 0, weekRunNow: 0, maxLevel: 1, minLevel: 1,
     trainTotal: 0, weekTrain: 0, runTotal: 0, runWeekNow: 0, test10k: false, plan12: false, chTotal: 0, chDay: 0,
     cleanMax: 0, cleanCombo: 0, doneMax: 0, low: 0, glucose: 0, redCount: 0, early: false, fullDay: false, noLeave7: false,
-    runLongest: 0, yogaTotal: 0, liftTotal: 0, cov50: false, cov100: false, cov150: false, weekendRun: 0
+    runLongest: 0, yogaTotal: 0, liftTotal: 0, cov50: false, cov100: false, cov150: false, weekendRun: 0, evFlash: 0, evLines: 0, evAlbums: 0
   };
   var best = 0, qualifiedTotal = 0;
   var doneCount = {}, unlocked = {};
@@ -1046,6 +1053,12 @@ function computeGame(data, today) {
     var back = returnBonus(moved, d);
     if (back) addCoins(d, back, 'back', '歡迎回來：停了 ' + moveGap(moved, d) + ' 天後又動起來');
 
+    // ---- 活動 (events.js) ----
+    (wins.byDate[d] || []).forEach(function (w) { if (w.coins) addCoins(d, w.coins, 'event', w.text); else events.push({ date: d, type: 'event', coins: 0, text: w.text }); });
+    S.evFlash += wins.flash[d] || 0;
+    S.evLines += wins.lines[d] || 0;
+    if (wins.albums[d]) S.evAlbums++;
+
     // ---- redemptions and hidden conditions ----
     var dayReds = redBy[d] || [];
     dayReds.forEach(function (r) { S.redCount++; spent += Number(r.cost) || 0; });
@@ -1086,13 +1099,14 @@ function computeGame(data, today) {
   });
   out.totalLevel = totalLevel;
   out.totalTitle = totalTitle(totalLevel);
-  out.coins = { earned: earned, spent: spent, balance: Math.max(0, earned - spent), gain: coinsByDate[today] || 0 };
+  out.coins = { earned: earned, spent: spent, balance: Math.max(0, earned - spent) - drinks.total, drinks: drinks.total, gain: coinsByDate[today] || 0 };
   out.events = events;
   out.achievements = ACHIEVEMENTS.map(function (a) {
     return { id: a.id, cat: a.cat, name: a.name, desc: a.desc, coins: a.coins, hidden: !!a.hidden, unlocked: !!unlocked[a.id], date: unlocked[a.id] || '' };
   });
   out.streak = { current: S.streak, best: best };
-  out.tickets = ticketsLeft(reds, data.exempts || []);
+  out.drink = drinks;
+  out.tickets = ticketsLeft(reds, data.exempts || [], wins.tickets);
   out.perfectCount = S.perfectCount;
   out.qualifiedTotal = qualifiedTotal;
   out.month = { key: monthKey(today), qualified: monthQual, leave: monthLeave, days: daysInMonth_(monthKey(today)) };
@@ -2998,6 +3012,7 @@ function moveDays(data) {
   (data.logs || []).forEach(function (l) { if (ids[l.taskId]) out[l.date] = true; });
   (data.train || []).forEach(function (r) { if (r.item && String(r.item).charAt(0) !== '_') out[r.date] = true; });
   (data.challenges || []).forEach(function (c) { if (c.result === '成功') out[c.date] = true; });
+  evMoves(data).forEach(function (c) { out[c.date] = true; });
   (data.workouts || []).forEach(function (w) { if (w.type !== '走路' && Number(w.minutes) >= 10) out[w.date] = true; });
   return out;
 }
@@ -3039,11 +3054,392 @@ function winterState(moved, today, saved) {
   return { show: today >= WINTER_FROM && today <= WINTER_CLAIM_TO, over: today > WINTER_TO, n: n, dates: dates, daysLeft: Math.max(0, daysBetween(today, WINTER_TO) + 1), next: open ? open.at - n : 0, steps: steps };
 }
 
+// 活動（劇透警告）：快閃、幸運任務、週末、每週、每月九宮格、每季旅程、收集冊，以及含糖飲料扣星幣。純函式，不碰畫面。
+// 原則：全部選擇加入；沒加入、沒完成都不留紀錄、不扣任何東西。進度一律從現有打卡算出來，不用另外記。
+//
+// data.events 的每一列 {date, ts, key, kind: 'join'|'done', tpl, info}。info 是 JSON 文字。key：
+//   f:日期:a｜e 快閃（下午／晚上）、d:日期 幸運任務、w:週一 每週、e:週五 週末、m:YYYY-MM 九宮格、s:YYYY-Qn 旅程
+// 加入當下就把目標寫進 info，所以之後補登舊紀錄或改任務都不會讓目標跑掉。
+
+var EV_FROM = '2027-01-02';        // 第一天
+var EV_KEY_RE = /^(f:\d{4}-\d{2}-\d{2}:[ae]|[dwe]:\d{4}-\d{2}-\d{2}|m:\d{4}-\d{2}|s:\d{4}-Q[1-4])$/;
+var EV_WEEK_COINS = [3, 5, 8], EV_END_COINS = [3, 5], EV_LINE_COINS = 4, EV_BOARD_COINS = 15, EV_LUCKY_COINS = 2;
+var EV_ALBUM = [[4, 4], [8, 6], [12, 8], [16, 12]];
+// 每季旅程：到幾點、幾枚星幣；ticket ＝ 免責券；最後一站是自己填的真實獎勵
+var EV_TRIP = [{ at: 20, coins: 8 }, { at: 50, coins: 10 }, { at: 90, ticket: 1 }, { at: 130, coins: 15 }, { at: 170, coins: 20 }, { at: 210, coins: 30, grand: true }];
+
+// ---- 可以拿來當目標的項目。day(ix, d) → 那天算多少（大多是 0 或 1） ----
+var EV_METRICS = [
+  { id: 'move', icon: '🏃', name: '動起來', what: '有運動的日子', unit: '天', max: 6, day: function (ix, d) { return ix.moved[d] ? 1 : 0; } },
+  { id: 'read', icon: '📖', name: '書頁沙沙響', what: '有閱讀的日子', unit: '天', max: 7, re: /閱讀/ },
+  { id: 'care', icon: '🧴', name: '睡前小儀式', what: '做了睡前保養', unit: '天', max: 7, re: /睡前保養/ },
+  { id: 'bed', icon: '😴', name: '月亮準時下班', what: '準時就寢', unit: '天', max: 6, re: /就寢/ },
+  { id: 'phone', icon: '📵', name: '手機先睡了', what: '睡前放下手機', unit: '天', max: 6, re: /放下手機/ },
+  { id: 'stretch', icon: '🙆', name: '把自己拉長一點', what: '拉筋', unit: '天', max: 7, re: /拉筋/ },
+  { id: 'morning', icon: '🌅', name: '早晨暖機', what: '晨間鍛鍊', unit: '天', max: 6, re: /晨間/ },
+  { id: 'water', icon: '💧', name: '補水站', what: '喝滿 2000cc', unit: '天', max: 7, re: /喝水/ },
+  { id: 'study', icon: '📒', name: '情報員', what: '做了投資研究', unit: '天', max: 6, re: /投資研究/ },
+  { id: 'after', icon: '🚶', name: '飯後散散步', what: '有飯後運動的日子', unit: '天', max: 7, re: /飯後/ },
+  { id: 'before', icon: '🤸', name: '開飯前熱身', what: '有飯前運動的日子', unit: '天', max: 7, re: /飯前/ },
+  { id: 'glucose', icon: '🥗', name: '吃飯有順序', what: '有血糖措施的日子', unit: '天', max: 7, re: /血糖/ },
+  { id: 'lift', icon: '🦾', name: '鐵與汗', what: '重量訓練', unit: '次', max: 3, re: /重量訓練/ },
+  { id: 'core', icon: '🧱', name: '核心地基', what: '核心運動', unit: '次', max: 4, re: /核心/ },
+  { id: 'diary', icon: '✍️', name: '今日事今日寫', what: '寫了日記', unit: '天', max: 7, re: /日記/ },
+  { id: 'green', icon: '🥬', name: '綠色補給', what: '吃到健康餐、蔬菜或水果的日子', unit: '天', max: 7, need: 'diet', day: function (ix, d) { var x = ix.diet(d); return x && DIET_POS.some(function (e) { return x.counts[e] > 0; }) ? 1 : 0; } },
+  { id: 'nosugar', icon: '🫖', name: '無糖也很好', what: '沒喝含糖飲料的日子（至少記兩餐）', unit: '天', max: 7, need: 'diet', day: function (ix, d) { if (d >= ix.today) return 0; var x = ix.diet(d); return x && x.logged.length >= CLEAN_MIN_MEALS && !x.counts['🥤'] ? 1 : 0; } }
+];
+// 只出現在九宮格、不拿來當每週主題
+var EV_FLASH_METRIC = { id: 'flash', icon: '⚡', name: '快閃', what: '完成快閃', unit: '次', max: 30, day: function (ix, d) { return ix.flash[d] || 0; } };
+function evMetric(id) { return id === 'flash' ? EV_FLASH_METRIC : EV_METRICS.filter(function (m) { return m.id === id; })[0]; }
+
+// ---- 固定的亂數：同一個 key 在手機和後端永遠一樣 ----
+function evHash(s) {
+  var x = 2166136261;
+  for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; }
+  x ^= x >>> 15; x = Math.imul(x, 2246822507) >>> 0; x ^= x >>> 13; x = Math.imul(x, 3266489909) >>> 0;
+  return (x ^ (x >>> 16)) >>> 0;
+}
+function evRnd(s) { return evHash(s) / 4294967296; }
+function evPick(list, seed, weight) {
+  if (!list.length) return null;
+  var w = list.map(function (x) { return weight ? Math.max(0.01, weight(x)) : 1; }), sum = w.reduce(function (a, b) { return a + b; }, 0), r = evRnd(seed) * sum;
+  for (var i = 0; i < list.length; i++) { r -= w[i]; if (r < 0) return list[i]; }
+  return list[list.length - 1];
+}
+
+function evInfo(row) { try { var o = JSON.parse(row && row.info || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } }
+function evMonday(d) { return addDays(d, -(weekdayOf(d) - 1)); }
+function evQuarter(d) { return d.slice(0, 4) + '-Q' + (Math.floor((+d.slice(5, 7) - 1) / 3) + 1); }
+// key → 起訖日
+function evSpan(key) {
+  var k = key.slice(2), t = key.charAt(0), m;
+  if (t === 'w') return [k, addDays(k, 6)];
+  if (t === 'e') return [k, addDays(k, 2)];
+  if (t === 'm') return [k + '-01', k + '-' + pad2_(daysInMonth_(k))];
+  if (t === 's') { m = (+k.slice(6) - 1) * 3 + 1; var last = k.slice(0, 5) + pad2_(m + 2); return [k.slice(0, 5) + pad2_(m) + '-01', last + '-' + pad2_(daysInMonth_(last))]; }
+  return [k.slice(0, 10), k.slice(0, 10)];
+}
+
+// ---- 索引 ----
+function evIndex(data, today) {
+  var tasks = data.tasks || [], logs = data.logs || [], rows = data.events || [];
+  var ix = { today: today, tasks: tasks, logs: logs, rows: rows, join: {}, done: {}, flash: {}, moved: moveDays(data), ids: {}, on: {}, by: {} };
+  rows.forEach(function (r) { (r.kind === 'done' ? ix.done : ix.join)[r.key] = r; });
+  rows.forEach(function (r) { if (r.kind === 'done' && ix.join[r.key]) ix.flash[r.key.slice(2, 12)] = (ix.flash[r.key.slice(2, 12)] || 0) + 1; });
+  EV_METRICS.forEach(function (m) { if (m.re) { ix.ids[m.id] = {}; tasks.forEach(function (t) { if (m.re.test(t.name || '')) ix.ids[m.id][t.id] = t.active !== false; }); } });
+  logs.forEach(function (l) { (ix.on[l.date] = ix.on[l.date] || {})[l.taskId] = true; (ix.by[l.date] = ix.by[l.date] || []).push(l); });
+  var diets = {};
+  ix.diet = function (d) { return d in diets ? diets[d] : (diets[d] = dietDay(tasks, ix.by[d] || [], d)); };
+  ix.hasDiet = tasks.some(function (t) { return t.active !== false && dietMealOf(t); });
+  ix.leave = indexLeave(data.leave || []);
+  ix.idx = indexLogs(logs, data.exempts || [], extrasFrom(data.train || [], data.settings || {}));
+  var quals = {};
+  ix.qual = function (d) {
+    if (d in quals) return quals[d];
+    var st = dayStats(tasks, d, ix.idx, ix.leave);
+    return (quals[d] = !ix.leave[d] && st.due > 0 && st.rate >= OVERALL_THRESHOLD);
+  };
+  return ix;
+}
+function evUsable(ix, m) {
+  if (m.need === 'diet') return ix.hasDiet;
+  if (!m.re) return true;
+  return Object.keys(ix.ids[m.id]).some(function (id) { return ix.ids[m.id][id]; });
+}
+function evDay(ix, id, d) {
+  if (d > ix.today) return 0;
+  var m = evMetric(id);
+  if (!m) return 0;
+  if (m.day) return m.day(ix, d);
+  var on = ix.on[d], ids = ix.ids[id];
+  return on && Object.keys(ids).some(function (k) { return on[k]; }) ? 1 : 0;
+}
+function evCount(ix, id, a, b) { var n = 0; for (var d = a; d <= b && d <= ix.today; d = addDays(d, 1)) n += evDay(ix, id, d); return n; }
+// 第幾天湊滿 goal；沒湊滿回空字串
+function evReached(ix, id, a, b, goal) {
+  var n = 0;
+  for (var d = a; d <= b && d <= ix.today; d = addDays(d, 1)) { n += evDay(ix, id, d); if (n >= goal) return d; }
+  return '';
+}
+function evWeekly(ix, id, before) { return evCount(ix, id, addDays(before, -28), addDays(before, -1)) / 4; }
+
+// 依最近四週的平均定三段目標：第一段比平常輕鬆，第二段接近平常，第三段多一點點
+function evGoals(avg, max) {
+  var c = Math.min(max, Math.max(3, Math.round(avg * 1.25))), b = Math.min(c - 1, Math.max(2, Math.round(avg))), a = Math.min(b - 1, Math.max(1, Math.round(avg * 0.6)));
+  return [a, b, c];
+}
+
+// ---- 要推出什麼 ----
+
+// 每週主題：偏好「有在做、但還有空間」以及最近掉下來的項目；最近四週出現過的先不重複
+function evWeekOffer(ix, monday) {
+  var recent = {};
+  ix.rows.forEach(function (r) { if (r.key.charAt(0) === 'w' && r.key.slice(2) >= addDays(monday, -28) && r.key.slice(2) < monday) recent[r.tpl] = true; });
+  var pool = EV_METRICS.filter(function (m) { return evUsable(ix, m) && !recent[m.id]; });
+  if (!pool.length) pool = EV_METRICS.filter(function (m) { return evUsable(ix, m); });
+  var m = evPick(pool, 'w' + monday, function (x) {
+    var now = evWeekly(ix, x.id, monday), old = evCount(ix, x.id, addDays(monday, -56), addDays(monday, -29)) / 4;
+    return (now >= x.max - 0.5 ? 0.1 : 1) + (old > now ? Math.min(2, (old - now) / 1.5) : 0);
+  });
+  return { key: 'w:' + monday, tpl: m.id, info: { g: evGoals(evWeekly(ix, m.id, monday), m.max) } };
+}
+
+// 週末（五六日）：挑一件事做一天、兩天
+function evEndOffer(ix, friday) {
+  var week = ix.join['w:' + evMonday(friday)], pool = EV_METRICS.filter(function (m) { return ['move', 'read', 'stretch', 'after', 'green', 'morning', 'care'].indexOf(m.id) >= 0 && evUsable(ix, m) && (!week || week.tpl !== m.id); });
+  if (!pool.length) return null;
+  return { key: 'e:' + friday, tpl: evPick(pool, 'e' + friday).id, info: { g: [1, 2] } };
+}
+
+// 每月九宮格：中間是快閃，其餘八格各一個項目；目標約是平常一個月的八成，從月初開始算
+function evBoardOffer(ix, ym) {
+  var first = ym + '-01', days = daysInMonth_(ym), pool = EV_METRICS.filter(function (m) { return evUsable(ix, m); }), cells = [];
+  while (pool.length && cells.length < 8) {
+    var m = evPick(pool, 'm' + ym + cells.length);
+    pool.splice(pool.indexOf(m), 1);
+    cells.push([m.id, Math.max(2, Math.min(Math.round(days * 0.7), Math.round(evWeekly(ix, m.id, first) * days / 7 * 0.8)))]);
+  }
+  while (cells.length < 8) cells.push(['flash', 2 + cells.length]);
+  cells.splice(4, 0, ['flash', 8]);
+  return { key: 'm:' + ym, tpl: 'board', info: { c: cells } };
+}
+
+var EV_TRIPS = {
+  Q1: { name: '雪國列車', icon: '🚂', stops: ['🏔️', '⛄', '♨️', '🦊', '🌌', '🌸'] },
+  Q2: { name: '雨林河道', icon: '🛶', stops: ['🌧️', '🦜', '🐸', '🌴', '💦', '🌈'] },
+  Q3: { name: '深海潛航', icon: '🤿', stops: ['🐚', '🐠', '🪸', '🐢', '🐋', '🏝️'] },
+  Q4: { name: '星空熱氣球', icon: '🎈', stops: ['🍂', '🌙', '🪐', '☄️', '🌠', '🎆'] }
+};
+function evTripOf(key) { return EV_TRIPS[key.slice(7)]; }
+function evTripOffer(d) { return { key: 's:' + evQuarter(d), tpl: 'trip', info: {} }; }
+
+// 幸運任務：今天排到、還沒做的加分任務挑一個，越久沒做越容易被抽中
+function evLuckyOffer(ix, date) {
+  if (ix.leave[date]) return null;
+  var pool = ix.tasks.filter(function (t) { return t.active !== false && !isAccumFreq(t.freq) && isBonus(t, date) && !isCounterTask(t) && !isFreeBonus(t) && isScheduled(t, date) && !isDone(t, date, ix.idx); });
+  var t = evPick(pool, 'd' + date, function (x) {
+    var n = 0;
+    for (var k = 1; k <= 28; k++) { var on = ix.on[addDays(date, -k)]; if (on && on[x.id]) n++; }
+    return 1 + (28 - n) / 10;
+  });
+  return t ? { key: 'd:' + date, tpl: t.id, info: {} } : null;
+}
+
+// ---- 快閃 ----
+var EV_PARTS = { a: { from: 12 * 60, to: 18 * 60, name: '下午' }, e: { from: 18 * 60, to: 24 * 60, name: '晚上' } };
+var EV_LATE = 22 * 60;
+// [id, 圖示, 標題, 做法, 分鐘]
+var EV_TAPS = {
+  a: [
+    ['tea', '🍵', '換一杯無糖的', '倒一杯水、茶或氣泡水，慢慢喝完。', 20], ['window', '🪟', '看遠方', '走到窗邊，看最遠的地方 2 分鐘，讓眼睛休息。', 15],
+    ['stairs', '🪜', '爬一段樓梯', '找樓梯上下走 3 層，或原地踏步 3 分鐘。', 20], ['desk', '🧹', '桌面一角', '把桌上一個角落清空，只要一個角落。', 20],
+    ['walk10', '👣', '出去繞一圈', '離開座位走 10 分鐘，走哪裡都可以。', 30], ['posture', '🧍', '重新站好', '靠牆站 2 分鐘：後腦、背、臀、腳跟都貼牆。', 15],
+    ['inbox', '📥', '刪十封信', '刪掉或封存 10 封用不到的信、截圖或照片。', 20], ['song', '🎧', '一首歌的時間', '戴上耳機，只聽一首歌，不做別的事。', 15],
+    ['neck', '🦒', '長頸鹿時間', '脖子左右側彎各 20 秒、肩膀往後轉 10 圈。', 15], ['notice', '🔎', '找三樣東西', '在身邊找三樣平常沒注意到的東西。', 15],
+    ['fruit', '🍎', '原型點心', '點心改吃水果、堅果或優格。', 40], ['plan1', '🎯', '只選一件', '寫下今天剩下的時間最想完成的一件事。', 15]
+  ],
+  e: [
+    ['dance', '🕺', '客廳演唱會', '放一首喜歡的歌，跟著動到歌結束。', 20], ['dish', '🍽️', '水槽歸零', '把水槽或餐桌收乾淨。', 30],
+    ['tidy5', '🧺', '五分鐘收納', '計時 5 分鐘，能收多少算多少。', 20], ['walk15', '🌃', '夜間散步', '出門或在室內走 15 分鐘。', 40],
+    ['page5', '📚', '五頁就好', '拿起手邊的書看 5 頁。', 30], ['bag', '🎒', '明天的包包', '把明天要帶的東西先放好。', 20],
+    ['photo', '📷', '今天的一張', '從今天的照片挑一張最喜歡的，沒有就現在拍一張。', 20], ['nophone', '🔕', '離線二十分', '把手機放到另一個房間 20 分鐘，回來再按完成。', 60],
+    ['balance', '🦩', '紅鶴站', '刷牙或等水滾時單腳站，左右各 1 分鐘。', 20], ['three', '✨', '三件好事', '想三件今天還不錯的小事，說出來或寫下來。', 20],
+    ['roll', '🌀', '滾背時間', '用滾筒或在墊子上放鬆背和小腿 5 分鐘。', 30], ['water1', '🚰', '睡前最後一杯', '現在喝一杯水，之後就不用半夜起來找水。', 20]
+  ],
+  late: [
+    ['breath', '🌬️', '4-6 呼吸', '吸氣 4 秒、吐氣 6 秒，做 10 次。', 20], ['dim', '💡', '把燈調暗', '關掉大燈，只留一盞小燈。', 20],
+    ['legs', '🛏️', '腳抬高', '躺著把腳靠在牆上 3 分鐘。', 20], ['charge', '🔋', '手機去充電', '把手機放到床以外的地方充電。', 20],
+    ['child', '🧎', '嬰兒式', '跪坐往前趴 1 分鐘，慢慢呼吸。', 20], ['wash', '🧼', '溫水洗臉', '洗把臉，擦上乳液，準備收工。', 20]
+  ]
+};
+var EV_LATE_TASKS = /睡前保養|拉筋|閱讀|日記|放下手機/;
+function evTap(id) { var out = null; Object.keys(EV_TAPS).forEach(function (k) { EV_TAPS[k].forEach(function (x) { if (x[0] === id) out = x; }); }); return out; }
+
+// 現在在哪一段（分鐘數 0～1439）；不在時段內回空字串
+function evPartNow(mins) { return mins >= EV_PARTS.a.from && mins < EV_PARTS.a.to ? 'a' : mins >= EV_PARTS.e.from ? 'e' : ''; }
+
+// o: {mins 現在幾分, library, state 今天的狀態, shift 換一個按了幾次}。回傳還沒加入的快閃；shift 讓「換一個」換成別的
+function evFlashOffer(ix, date, o) {
+  var part = evPartNow(o.mins), key = 'f:' + date + ':' + part;
+  if (!part || date < EV_FROM || ix.join[key]) return null;
+  var late = o.mins >= EV_LATE, easy = o.state === '疲勞' || !!ix.leave[date], seed = key + (late ? 'L' : '') + (o.shift || 0), recent = {};
+  ix.rows.forEach(function (r) { if (r.key.charAt(0) === 'f' && r.key.slice(2, 12) >= addDays(date, -7)) recent[r.tpl] = true; });
+  var kind = evPick(late ? ['tap', 'task'] : part === 'a' ? ['mv', 'mv', 'mv', 'tap', 'tap', 'task'] : ['mv', 'mv', 'tap', 'tap', 'task', 'task'], seed + 'k');
+  if (ix.leave[date]) kind = 'tap';
+  if (kind === 'task') {
+    var slots = part === 'a' ? ['午', '不限'] : ['晚', '不限'];
+    var pool = ix.tasks.filter(function (t) {
+      return t.active !== false && !isAccumFreq(t.freq) && !isCounterTask(t) && !isFreeBonus(t) && isScheduled(t, date) && !isDone(t, date, ix.idx) && slots.indexOf(t.slot || '不限') >= 0 &&
+        !/就寢|步數/.test(t.name) && (late ? EV_LATE_TASKS.test(t.name) : !/睡前/.test(t.name));
+    });
+    var t = evPick(pool, seed + 't');
+    if (t) return { key: key, tpl: 'task', info: { k: 'task', id: t.id, n: t.name, m: late ? 45 : 90 } };
+    kind = 'tap';
+  }
+  if (kind === 'mv') {
+    var office = part === 'a' && weekdayOf(date) <= 5, lib = (o.library || []).filter(function (r) { return !recent['mv-' + r.move]; });
+    var c = drawChallenge(lib.length > 2 ? lib : o.library || [], easy ? '疲勞' : o.state, evRnd(seed + 'm'), office ? '在外面' : '在家');
+    if (c) return { key: key, tpl: ('mv-' + c.move).slice(0, 40), info: { k: 'mv', n: c.move, a: c.amount, u: c.unit, l: c.level, m: 15 } };
+    kind = 'tap';
+  }
+  var all = EV_TAPS[late ? 'late' : part], fresh = all.filter(function (x) { return !recent[x[0]]; }), x = evPick(fresh.length ? fresh : all, seed + 'p');
+  return { key: key, tpl: x[0], info: { k: 'tap', id: x[0], m: x[4] } };
+}
+// 完成快閃拿多少：打開前不知道，六次約有一次特別多
+function evFlashCoins(key) { var x = evHash('coin' + key); return x % 6 === 0 ? 6 : 2 + Math.floor(x / 7) % 3; }
+
+// ---- 每月收集冊：每完成一次快閃、每達成一段每週或週末目標，翻開一格，不會重複 ----
+var EV_ALBUMS = [
+  ['冬日市集', '🧣🧤🍲🔥🧦🍠🎿⛸️🌨️🦌🐧🧊🍵🕯️🏮🎁'], ['燈火與年味', '🏮🧧🍊🥟🐉🎆🥢🍡🎋🧨🍚🐟🎎🪭🫖🎇'], ['春天出門', '🌷🐝🦋🌱🐰🌼🧺🪁🐞🍓🌸🐣🎀🌿🐌🌦️'], ['露營車', '⛺🔦🪵🥾🧭🍳☕🪓🎣🦉🌲🗺️🪨🎸🍢🌌'],
+  ['雨天散步', '☔🐸🌧️🍃🐢🪷🌈🧋🥾🎐🐾🍄🪴🫧🚲🌂'], ['夏夜夜市', '🍧🎯🐙🌽🍉🏮🧃🦑🎪🍢🪀🎈🍍🥭🎠🍨'], ['海邊小屋', '🐚🦀🌊🏄🐬🩴🕶️🪸🐠⛱️🥥🐡🚤🪼🧜🌅'], ['星際旅行', '🚀🪐👽🛸🌌🔭☄️🌙👾🛰️🤖🌟🧑‍🚀🌍⭐🌠'],
+  ['森林祕密', '🦊🦔🍄🌰🐿️🦌🦉🍂🐗🫐🪺🌲🐞🪵🦡🍁'], ['萬聖怪奇', '🎃👻🦇🕷️🍬🧙🐈‍⬛🕸️🧛💀🪄🧟🍭🌕🕯️🦴'], ['咖啡館', '☕🥐🍰📚🧁🎼🪴🍪🥨🧇🎨🖋️🕰️🍮🎻🧸'], ['歲末派對', '🎄🎅🎁⛄🔔🍪🦌❄️🧦🥧🎶🧑‍🎄🌟🕯️🥂🎉']
+];
+var EV_SEG_RE_ = /\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*/gu;
+function evAlbum(ym) {
+  var a = EV_ALBUMS[(+ym.slice(5) - 1) % 12], list = a[1].match(EV_SEG_RE_), order = list.map(function (x, i) { return i; }).sort(function (p, q) { return evHash('al' + ym + p) - evHash('al' + ym + q); });
+  return { name: a[0], items: list, order: order };
+}
+
+// ---- 進度 ----
+// 每週／週末：{n, g, metric, hit: [達成日或 '']}
+function evWeekState(ix, row) {
+  var s = evSpan(row.key), g = (evInfo(row).g || []).map(Number).filter(function (x) { return x > 0; }), m = evMetric(row.tpl);
+  if (!m) return null;
+  return { key: row.key, metric: m, start: s[0], end: s[1], n: evCount(ix, m.id, s[0], s[1]), g: g, hit: g.map(function (x) { return evReached(ix, m.id, s[0], s[1], x); }) };
+}
+var EV_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+function evBoardState(ix, row) {
+  var s = evSpan(row.key), cells = (evInfo(row).c || []).filter(function (c) { return Array.isArray(c) && evMetric(c[0]) && c[1] > 0; }).slice(0, 9);
+  if (cells.length !== 9) return null;
+  var out = cells.map(function (c) { var at = evReached(ix, c[0], s[0], s[1], c[1]); return { metric: evMetric(c[0]), goal: c[1], n: evCount(ix, c[0], s[0], s[1]), at: at }; });
+  function last(list) { return list.some(function (i) { return !out[i].at; }) ? '' : list.map(function (i) { return out[i].at; }).sort().pop(); }
+  return { key: row.key, start: s[0], end: s[1], cells: out, lines: EV_LINES.map(last), full: last([0, 1, 2, 3, 4, 5, 6, 7, 8]) };
+}
+function evAlbumState(ix, ym) {
+  var s = evSpan('m:' + ym), got = [];
+  for (var d = s[0]; d <= s[1] && d <= ix.today; d = addDays(d, 1)) for (var k = 0; k < (ix.flash[d] || 0); k++) got.push(d);
+  Object.keys(ix.join).forEach(function (key) {
+    if (!/^[we]:/.test(key)) return;
+    var w = evWeekState(ix, ix.join[key]);
+    if (w) w.hit.forEach(function (x) { if (x && x.slice(0, 7) === ym) got.push(x); });
+  });
+  got.sort();
+  var a = evAlbum(ym);
+  return { ym: ym, name: a.name, items: a.items, open: a.order.slice(0, got.length), dates: got, n: Math.min(a.items.length, got.length), steps: EV_ALBUM.map(function (x) { return { at: x[0], coins: x[1], date: got[x[0] - 1] || '' }; }) };
+}
+// 每季旅程的點數：達標 2、有運動 1、寫日記 1、快閃 1、每週與週末每段 2、九宮格每條線 3
+function evTripState(ix, row) {
+  var s = evSpan(row.key), pts = {}, total = 0;
+  function add(d, n) { if (d && d >= s[0] && d <= s[1]) pts[d] = (pts[d] || 0) + n; }
+  for (var d = s[0]; d <= s[1] && d <= ix.today; d = addDays(d, 1)) add(d, (ix.qual(d) ? 2 : 0) + (ix.moved[d] ? 1 : 0) + evDay(ix, 'diary', d) + (ix.flash[d] || 0));
+  Object.keys(ix.join).forEach(function (key) {
+    var r = ix.join[key], sp = evSpan(key);
+    if (sp[1] < s[0] || sp[0] > s[1]) return;
+    if (/^[we]:/.test(key)) { var w = evWeekState(ix, r); if (w) w.hit.forEach(function (x) { add(x, 2); }); }
+    if (/^m:/.test(key)) { var b = evBoardState(ix, r); if (b) b.lines.forEach(function (x) { add(x, 3); }); }
+  });
+  var steps = EV_TRIP.map(function (x) { return { at: x.at, coins: x.coins || 0, ticket: x.ticket || 0, grand: !!x.grand, date: '' }; });
+  Object.keys(pts).sort().forEach(function (d) { total += pts[d]; steps.forEach(function (x) { if (!x.date && total >= x.at) x.date = d; }); });
+  return { key: row.key, trip: evTripOf(row.key), start: s[0], end: s[1], n: total, steps: steps };
+}
+
+// ---- 結算：{byDate: {日期: [{coins, text}]}, tickets, flashes, lines, albums} ----
+function eventWins(data, today, index) {
+  var out = { byDate: {}, tickets: 0, flash: {}, lines: {}, albums: {} };
+  if (!(data.events || []).length) return out;
+  var ix = index || evIndex(data, today), months = {};
+  function win(d, coins, text) { (out.byDate[d] = out.byDate[d] || []).push({ coins: coins, text: text }); }
+  Object.keys(ix.join).forEach(function (key) {
+    var r = ix.join[key], t = key.charAt(0), s = evSpan(key);
+    if (s[0] > today) return;
+    if (t === 'f') { if (ix.done[key]) { win(s[0], evFlashCoins(key), '快閃完成'); out.flash[s[0]] = (out.flash[s[0]] || 0) + 1; months[s[0].slice(0, 7)] = true; } return; }
+    if (t === 'd') { if ((ix.on[s[0]] || {})[r.tpl]) win(s[0], EV_LUCKY_COINS, '幸運任務'); return; }
+    if (t === 'w' || t === 'e') {
+      var w = evWeekState(ix, r), coins = t === 'w' ? EV_WEEK_COINS : EV_END_COINS;
+      if (w) w.hit.forEach(function (d, i) { if (d) { win(d, coins[i] || 0, (t === 'w' ? w.metric.name : '週末活動') + ' 第 ' + (i + 1) + ' 段'); months[d.slice(0, 7)] = true; } });
+      return;
+    }
+    if (t === 'm') {
+      var b = evBoardState(ix, r);
+      if (!b) return;
+      b.lines.forEach(function (d) { if (d) { win(d, EV_LINE_COINS, '九宮格連成一線'); out.lines[d] = (out.lines[d] || 0) + 1; } });
+      if (b.full) win(b.full, EV_BOARD_COINS, '九宮格全部點亮');
+      return;
+    }
+    evTripState(ix, r).steps.forEach(function (x, i) {
+      if (!x.date) return;
+      win(x.date, x.coins, evTripOf(key).name + '到第 ' + (i + 1) + ' 站' + (x.ticket ? '，拿到免責券' : ''));
+      out.tickets += x.ticket;
+    });
+  });
+  Object.keys(months).forEach(function (ym) {
+    var a = evAlbumState(ix, ym);
+    a.steps.forEach(function (x) { if (x.date) win(x.date, x.coins, '收集冊「' + a.name + '」' + x.at + ' 格'); });
+    if (a.n >= a.items.length) out.albums[a.dates[a.items.length - 1]] = true;
+  });
+  return out;
+}
+// 快閃抽到的動作，當成一次挑戰成功（給技能點、成就、冬季挑戰）
+function evMoves(data) {
+  var join = {};
+  (data.events || []).forEach(function (r) { if (r.kind === 'join' && /^mv-/.test(r.tpl)) join[r.key] = r; });
+  return (data.events || []).filter(function (r) { return r.kind === 'done' && join[r.key]; }).map(function (r) { return { date: r.key.slice(2, 12), move: join[r.key].tpl.slice(3), result: '成功' }; });
+}
+
+// ---- 設定 'play'：{caps: [[從哪個週一起, 幾杯]], wish: 獎勵id, grand: 旅程終點的獎勵} ----
+var DRINK_FROM = '2027-01-04', DRINK_CAP = 2, DRINK_COST = 20;
+function playSaved(text) {
+  var o;
+  try { o = text ? JSON.parse(text) : {}; } catch (e) { return null; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  var caps = o.caps || [], wish = o.wish || '', grand = o.grand || '';
+  if (!Array.isArray(caps) || caps.length > 200 || typeof wish !== 'string' || wish.length > 20 || typeof grand !== 'string' || grand.length > 30) return null;
+  if (caps.some(function (c) { return !Array.isArray(c) || !/^\d{4}-\d{2}-\d{2}$/.test(c[0]) || !(Number.isInteger(c[1]) && c[1] >= 0 && c[1] <= 21); })) return null;
+  return { caps: caps.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : 1; }), wish: wish, grand: grand };
+}
+function drinkCapOn(play, monday) {
+  var cap = DRINK_CAP;
+  play.caps.forEach(function (c) { if (c[0] <= monday) cap = c[1]; });
+  return cap;
+}
+// 改上限：這週還沒喝就馬上生效；已經喝過就從下週一算，這樣不會改到已經扣掉的
+function drinkCapSet(play, today, n, cups) {
+  var from = today < DRINK_FROM ? DRINK_FROM : evMonday(today);
+  if (cups > 0 && today >= DRINK_FROM) from = addDays(from, 7);
+  play.caps = play.caps.filter(function (c) { return c[0] < from; }).concat([[from, n]]);
+  return from;
+}
+// 含糖飲料扣星幣：一杯 20，超過當週上限的每杯 40。依日期順序算
+function drinkSpend(data, today) {
+  var play = playSaved((data.settings || {}).play) || playSaved(''), meals = {}, perDay = {}, out = { total: 0, byDate: {}, week: 0, cap: 0, next: DRINK_COST, started: today >= DRINK_FROM };
+  (data.tasks || []).forEach(function (t) { if (dietMealOf(t)) meals[t.id] = true; });
+  (data.logs || []).forEach(function (l) { if (meals[l.taskId] && l.date >= DRINK_FROM && l.date <= today) { var n = dietCounts(l.note)['🥤']; if (n) perDay[l.date] = (perDay[l.date] || 0) + n; } });
+  var wk = '', n = 0, cap = 0;
+  Object.keys(perDay).sort().forEach(function (d) {
+    var m = evMonday(d);
+    if (m !== wk) { wk = m; n = 0; cap = drinkCapOn(play, m); }
+    for (var k = 0; k < perDay[d]; k++) { n++; var c = n > cap ? DRINK_COST * 2 : DRINK_COST; out.total += c; out.byDate[d] = (out.byDate[d] || 0) + c; }
+  });
+  var now = evMonday(today);
+  out.week = wk === now ? n : 0;
+  out.cap = drinkCapOn(play, today < DRINK_FROM ? DRINK_FROM : now);
+  out.next = out.week >= out.cap ? DRINK_COST * 2 : DRINK_COST;
+  return out;
+}
+
+// 今日頁收起來的加分任務：最近 28 天排到的日子做不到四分之一（新任務滿四週才算）
+function rareTask(t, date, idx) {
+  if (!isBonus(t, date) || isFreeBonus(t) || isCounterTask(t) || isDone(t, date, idx) || (t.since && daysBetween(t.since, date) < 28)) return false;
+  var due = 0, done = 0;
+  for (var k = 1; k <= 28; k++) { var d = addDays(date, -k); if (isAccumFreq(t.freq) || isScheduled(t, d)) { due++; if (isDone(t, d, idx)) done++; } }
+  return isAccumFreq(t.freq) ? done === 0 : due > 0 && done / due < 0.25;
+}
+
 // 前後端對照與同步狀態（純函式）。
 // API_LEVEL：後端 API 新增或改變行為時加 1。前端和後端編進同一個數字；後端在 bootstrap 回應裡回報自己編進去的那個，
 // 前端拿它跟自己的比，後端比較舊（或根本沒回報）就是「後端還沒更新到最新版」。
 
-var API_LEVEL = 5;
+var API_LEVEL = 6;
 
 function apiMismatch(backendLevel) { return !(backendLevel >= API_LEVEL); }
 
@@ -3121,7 +3517,7 @@ function sendVerdict(err, op, now) {
 }
 
 // 「沒送出的紀錄」清單裡一筆的說明。taskName：任務名稱（查不到就空字串）
-var OP_NAMES_ = { toggle: '打勾', setMinutes: '分鐘數', setLeave: '請假', trainSet: '訓練', strength: '力量紀錄', challenge: '限時挑戰', checkin: '每日自評',
+var OP_NAMES_ = { toggle: '打勾', setMinutes: '分鐘數', setLeave: '請假', trainSet: '訓練', strength: '力量紀錄', challenge: '限時挑戰', event: '活動', checkin: '每日自評',
   exempt: '免責券', unexempt: '取消免責券', moveTask: '任務排序', workoutType: '運動類型更正' };
 function opText(op, taskName) {
   var p = op.payload || {}, date = p.date || (p.entry && p.entry.date) || (p.challenge && p.challenge.date) || (p.checkin && p.checkin.date) || '';

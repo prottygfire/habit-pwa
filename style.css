@@ -177,9 +177,6 @@ button.more { display: block; width: 100%; text-align: left; cursor: pointer; co
 .bar > i.over { background: var(--warn); }
 
 .dream.done { opacity: .6; }
-.launch { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .35); animation: launchfade 2.5s ease forwards; }
-.launchbox { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 22px; max-width: 86vw; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
-.launchbox .li { margin-top: 8px; }
 .backfill { border-color: var(--accent); }
 .quick { border-color: var(--accent); }
 .winline { width: 100%; margin-top: 8px; text-align: left; }
@@ -195,7 +192,6 @@ button.more { display: block; width: 100%; text-align: left; cursor: pointer; co
 .winstep select { min-width: 0; }
 .qk-move { font-size: 1.25rem; font-weight: 700; margin-top: 6px; }
 td.auto { font-weight: 600; }
-@keyframes launchfade { 0% { opacity: 0; } 12% { opacity: 1; } 85% { opacity: 1; } 100% { opacity: 0; } }
 .slothead { display: flex; align-items: center; justify-content: space-between; }
 .slotcount { font-size: .8125rem; font-weight: 500; }
 .slotcount.full { color: var(--accent); }
@@ -445,3 +441,5 @@ nav#tabs .tabscroll.many + button { border-left: 1px solid var(--line); }
 main { padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
 .evico.idle { opacity: .72; }
 .evfold { position: relative; flex: none; align-self: center; min-width: 30px; height: 44px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--muted); font: inherit; font-weight: 700; cursor: pointer; pointer-events: auto; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
+.brieftog { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; margin-top: 8px; padding: 6px 0 0; border: 0; border-top: 1px solid var(--line); background: none; color: var(--muted); font: inherit; font-size: .9rem; text-align: left; cursor: pointer; }
+.btn.warnline { border-color: var(--warn); }

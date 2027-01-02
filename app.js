@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '2027-01-02 v67';
+  var VERSION = '2027-01-02 v68';
   var SLOT_ORDER = ['早', '午', '晚', '不限'];
   var DIMS = ['健康', '財商', '學習', '情緒', '工作', '娛樂'];
   var FREQ_LABEL = {
@@ -21,7 +21,7 @@
   };
 
   // Animation, vibration and sound switches. Animations ignore the system "reduce motion" setting on purpose.
-  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, launch: true, phoneSync: false, eventPop: true, eventDock: true }, LS.get('habit.prefs', {}));
+  var PREFS = Object.assign({ anim: true, vibrate: true, sound: false, phoneSync: false, eventPop: true, eventDock: true }, LS.get('habit.prefs', {}));
   function savePrefs() { LS.set('habit.prefs', PREFS); }
 
   function localDate(d) {
@@ -1364,22 +1364,20 @@
   }
 
   // At most one thing pops up: a flash not seen yet, otherwise one new longer event per visit. Never over typing or another sheet.
-  var evNewsAt = 0;
   function evPopup() {
     if (!state.cfg || !state.data || !state.data.tasks || today() < EV_FROM || document.hidden || state.busy) return;
     var ix = evIx(), fresh = loadInfo && Date.now() - loadInfo.at < 10 * 60000;
     if (fresh && !ix.join['d:' + today()] && !state.queue.length) { var lucky = evLuckyOffer(ix, today()); if (lucky) evSend(lucky.key, 'join', lucky.tpl, null); }
     if (!fresh || !PREFS.eventPop || state.tab !== 'today' || state.date !== today() || state.modal || state.editing || state.challenge || (state.quick && state.quick.start) || unsavedText()) return;
-    if (document.getElementById('launch')) { setTimeout(evPopup, 1500); return; }
+    if (Date.now() - LS.get('habit.evPopAt', 0) < 30 * 60000) return;   // one thing at a time: whatever popped up last, the next one waits half an hour
     var o = flashOffer();
     // the 2nd and 3rd of a part of the day wait an hour before jumping out, so finishing one is not answered with the next
     var last = 0;
     if (o && flashNth(o.key) > 1) dget('events').forEach(function (r) { if (r.kind === 'done' && r.key.charAt(0) === 'f' && r.ts) last = Math.max(last, new Date(r.ts).getTime() || 0); });
-    if (o && !evSeen(o.key) && Date.now() - last > 60 * 60000) { evMark(o.key); openFlash(true); return; }
-    if (Date.now() - evNewsAt < 30 * 60000) return;
+    if (o && !evSeen(o.key) && Date.now() - last > 60 * 60000) { LS.set('habit.evPopAt', Date.now()); evMark(o.key); openFlash(true); return; }
     var t = ['s', 'm', 'w', 'e'].filter(function (x) { var e = evCurrent(x); return e && !e.joined && !evSeen(e.key); })[0];
     if (!t) return;
-    evNewsAt = Date.now();
+    LS.set('habit.evPopAt', Date.now());
     evMark(evCurrent(t).key);
     state.modal = { type: 'evnews', task: { id: t }, date: today(), ev: t }; renderModal();
   }
@@ -1473,34 +1471,11 @@
           h('button', { class: 'btn small', 'aria-label': '後一天', disabled: date >= today(), onclick: function () { state.date = addDays(date, 1); render(); } }, '›')),
         isToday ? gainLine() : null,
         h('div', { class: 'bar thin', 'aria-hidden': 'true' }, h('i', { style: 'width:' + (st.rate === null ? 0 : Math.round(st.rate * 100)) + '%' }))),
-      h('div', { class: 'card' },
-        h('div', { class: 'stat' }, h('span', null, '必做完成率 ', h('b', null, pct(st.rate))), h('span', null, '🔥 連續 ', h('b', null, overall), ' 天')),
-        h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': st.rate === null ? 0 : Math.round(st.rate * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 },
-          h('i', { style: 'width:' + (st.rate === null ? 0 : Math.round(st.rate * 100)) + '%' })),
-        h('div', { class: 'muted' }, '必做 ' + st.done + '/' + st.due + (bs.due ? '・加分 ' + bs.done + '/' + bs.due : '') + '（必做完成 ≥ 80% 才算連續一天）')),
-      h('button', { class: 'btn small' + (onLeave ? ' primary' : ''), onclick: function () { toggleLeave(date, !onLeave); } }, onLeave ? '已請假（點一下取消）' : '這天請假（不影響連續天數）')
-    ];
-    var openN = isToday ? catchupDays(c.tasks, date, c.idx, c.leave).reduce(function (n, d) { return n + d.items.filter(function (i) { return i.simple; }).length; }, 0) : 0;
-    if (openN) nodes.push(h('button', { class: 'btn small', style: 'margin-left:6px', onclick: function () { state.modal = { type: 'catchup', task: { id: 'catchup' }, date: date }; renderModal(); } }, '🧾 一次補登（' + openN + ' 項可一鍵勾）'));
-    if (isToday) {
-      var dn = diaryNudge(c.tasks, c.logs, date, c.idx, c.leave);
-      if (dn) nodes.splice(2, 0, diaryNudgeCard(dn, date));
-      var pending = backfillPending(c.tasks, date, c.idx, c.leave);
-      if (pending.length) {
-        nodes.splice(2, 0, h('div', { class: 'card backfill' },
-          h('div', { class: 'muted' }, '🕘 這兩天還有可以補登的（晚一點補也一樣算，連續天數會先保留）'),
-          h('div', { class: 'row', style: 'margin-top:8px;flex-wrap:wrap' }, pending.slice().reverse().map(function (p) {
-            return h('button', { class: 'btn small', type: 'button', onclick: function () { state.date = p.date; render(); } },
-              (p.date === addDays(date, -1) ? '昨天' : '前天') + ' ' + p.left + ' 項');
-          }))));
-      }
-    } else if (daysBetween(date, today()) <= GRACE_DAYS && !onLeave) {
-      nodes.push(h('p', { class: 'muted' }, '這天可以補登：補的點數和當天打勾完全一樣。'));
-    }
-    if (isToday && !onLeave) { var qk = quickCard(date); nodes.splice(qk.classList.contains('moved') ? 2 : 1, 0, qk); }   // on top until you have moved today, then one line under the summary
-    if (isToday) evToday().reverse().forEach(function (n) { nodes.splice(1, 0, n); });
+      null
+    ].filter(Boolean);
+    briefCard(date, c, st, bs, overall, onLeave).forEach(function (n) { nodes.push(n); });
+    if (!isToday && daysBetween(date, today()) <= GRACE_DAYS && !onLeave) nodes.push(h('p', { class: 'muted' }, '這天可以補登：補的點數和當天打勾完全一樣。'));
     if (onLeave) nodes.push(h('p', { class: 'muted' }, '請假日不提醒，也不計入完成率。'));
-    if (!onLeave) nodes.push(dayStateBar(date));
     // 加分任務很久沒做就先收起來，不佔版面；被抽中幸運任務或快閃的照樣顯示
     var lucky = isToday && luckyNow(), keep = {};
     if (lucky) keep[lucky.task.id] = true;
@@ -1515,6 +1490,60 @@
       hid.map(function (t) { return isAccumFreq(t.freq) ? accumItem(t, c, date) : taskItem(t, c, date); })));
     if (!daily.length && !accum.length) nodes.push(h('p', { class: 'muted' }, '這天沒有任務。到「任務」頁新增。'));
     return nodes;
+  }
+
+  // today's planned training, one line each (part of 今天重點)
+  function trainToday() {
+    var start = state.data.settings && state.data.settings.trainStart, out = [];
+    if (!start) return out;
+    trainingReminder(today(), start, trainRowsAll(), dget('workouts'), zoneForPlan()).forEach(function (it) { out.push(h('div', { class: 'li' }, (it.icon || '•') + ' ' + it.title + (it.minutes ? '　' + it.minutes + ' 分' : ''))); });
+    var c = ctx(), early = c.tasks.filter(function (t) { return /晨間/.test(t.name || '') && isScheduled(t, today()); })[0];
+    if (out.length && weekdayOf(today()) >= 6 && early && !isDone(early, today(), c.idx) && new Date().getHours() < WEEKEND_EARLY_HOUR) out.push(h('div', { class: 'muted' }, '☀️ 假日早鳥：' + WEEKEND_EARLY_HOUR + ' 點前完成晨間鍛鍊 +' + WEEKEND_EARLY_COINS + ' ⭐'));
+    return out;
+  }
+
+  // 今天重點：完成率、最常按的兩三顆按鈕；其他提醒收在下面，點一下才展開（記在手機 habit.briefOpen）
+  function briefCard(date, c, st, bs, overall, onLeave) {
+    var isToday = date === today(), rate = st.rate === null ? 0 : Math.round(st.rate * 100), open = !!LS.get('habit.briefOpen', false);
+    var tags = [], acts = [], more = [], running = null, moved = null;
+    if (isToday && !onLeave) {
+      moved = moveDays(gameData());
+      var qk = quickCard(date), gap = moved[date] ? 0 : moveGap(moved, date);
+      if (state.quick) running = qk;
+      else {
+        if (!moved[date]) acts.push(h('button', { class: 'btn small primary', type: 'button', onclick: function () { setQuick({ date: date, start: Date.now(), seed: quickSeed() }); } }, '🔥 先動 5 分鐘' + (gap >= RETURN_GAP_DAYS ? ' +' + RETURN_COINS + '⭐' : '')));
+        more.push(qk);
+      }
+    }
+    if (isToday) {
+      var l = luckyNow();
+      if (l) tags.push('🍀 ' + l.task.name + (l.done ? ' ✓' : ''));
+      var tr = trainToday();
+      if (tr.length) { tags.push('🏋 訓練 ' + tr.length + ' 項'); more.push(h('div', { class: 'card' }, h('div', { class: 'name' }, '🏋 今天的訓練'), tr)); }
+      evToday().forEach(function (n) { more.push(n); });
+      var dn = diaryNudge(c.tasks, c.logs, date, c.idx, c.leave);
+      if (dn) {
+        if (dn.dates.length) acts.push(h('button', { class: 'btn small warnline', type: 'button', onclick: function () { openLedger('diary', dn.dates[0]); } }, '📓 補' + dayLabel(dn.dates[0]) + '日記'));
+        more.push(diaryNudgeCard(dn, date));
+      }
+      var pending = backfillPending(c.tasks, date, c.idx, c.leave), openN = catchupDays(c.tasks, date, c.idx, c.leave).reduce(function (n, d) { return n + d.items.filter(function (i) { return i.simple; }).length; }, 0);
+      if (openN) acts.push(h('button', { class: 'btn small', type: 'button', onclick: function () { state.modal = { type: 'catchup', task: { id: 'catchup' }, date: date }; renderModal(); } }, '🧾 一次補登 ' + openN));
+      if (pending.length) more.push(h('div', { class: 'card backfill' },
+        h('div', { class: 'muted' }, '🕘 這兩天還有可以補登的（晚一點補也一樣算，連續天數會先保留）'),
+        h('div', { class: 'row', style: 'margin-top:8px;flex-wrap:wrap' }, pending.slice().reverse().map(function (p) {
+          return h('button', { class: 'btn small', type: 'button', onclick: function () { state.date = p.date; render(); } }, (p.date === addDays(date, -1) ? '昨天' : '前天') + ' ' + p.left + ' 項');
+        }))));
+    }
+    if (onLeave) tags.unshift('已請假');
+    else { if (trainStateOn(date) === '疲勞') tags.unshift('低潮'); if (vacOn(date)) tags.unshift('休假'); more.push(dayStateBar(date)); }
+    more.push(h('button', { class: 'btn small' + (onLeave ? ' primary' : ''), type: 'button', onclick: function () { toggleLeave(date, !onLeave); } }, onLeave ? '已請假（點一下取消）' : '這天請假（不影響連續天數）'));
+    var head = h('div', { class: 'card brief' },
+      h('div', { class: 'stat' }, h('span', null, '必做 ', h('b', null, st.done + '/' + st.due), bs.due ? h('span', { class: 'muted' }, '　加分 ' + bs.done + '/' + bs.due) : null), h('span', null, '🔥 連續 ', h('b', null, overall), ' 天')),
+      h('div', { class: 'bar', role: 'progressbar', 'aria-label': '必做完成率', 'aria-valuenow': rate, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: 'width:' + rate + '%' })),
+      acts.length ? h('div', { class: 'row', style: 'margin-top:10px;flex-wrap:wrap' }, acts) : null,
+      h('button', { class: 'brieftog', type: 'button', 'aria-expanded': String(open), onclick: function () { LS.set('habit.briefOpen', !open); render(); } },
+        h('span', { class: 'grow' }, (isToday ? '今天重點' : '這天的設定') + (tags.length ? '　' + tags.join('・') : '')), h('span', { 'aria-hidden': 'true' }, open ? '▴' : '▾')));
+    return [head, running].concat(open ? [h('p', { class: 'muted' }, '必做完成 ≥ 80% 才算連續一天。')].concat(more) : []).filter(Boolean);
   }
 
   function gainLine() {
@@ -3509,7 +3538,7 @@
         return h('label', { class: 'row f' }, h('input', { type: 'checkbox', checked: !!PREFS[key], onchange: function (ev) { PREFS[key] = ev.target.checked; savePrefs(); } }), h('span', null, ' ' + label, h('span', { class: 'muted' }, hint ? '　' + hint : '')));
       };
       nodes.push(h('h2', null, '回饋'));
-      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('eventPop', '活動自動跳出', '關掉後活動還在，只是不會自己跳出來'), sw('eventDock', '活動小圖示', '顯示在下方分頁的上面'), sw('launch', '開機訓練提醒', '打開 App 時顯示約 2.5 秒今日訓練，做完就不跳')));
+      nodes.push(h('div', { class: 'card' }, sw('anim', '完成動畫', '不受系統「減少動態效果」影響'), sw('vibrate', '震動'), sw('sound', '提示音'), sw('eventPop', '活動自動跳出', '關掉後活動還在，只是不會自己跳出來'), sw('eventDock', '活動小圖示', '顯示在下方分頁的上面')));
       if (/Android/i.test(navigator.userAgent)) nodes.push(h('h2', null, '同步'), h('div', { class: 'card' }, sw('phoneSync', '↻ 同時叫手機上傳手錶資料', '要先安裝「健康同步」1.9 版再打開'), phoneSyncInfo ? h('div', { class: 'muted' }, phoneSyncText(phoneSyncInfo)) : null));
     }
     nodes.push(h('p', { class: 'muted' }, '程式版本：' + VERSION));
@@ -3758,7 +3787,6 @@
     if (document.hidden) { hiddenAt = Date.now(); if (newVersion) switchVersion(); return; }
     if (swReg && Date.now() - hiddenAt > 10 * 60 * 1000) swReg.update().catch(function () { /* offline: next time */ });
     kickFlush();   // a request that was running when the page went to sleep is usually dead: send the queue again at once
-    if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) setTimeout(showLaunchReminder, 300);   // came back after a while: same as opening the app
     if (state.openedOn !== today()) { state.openedOn = today(); state.date = today(); state.trainDate = today(); }
     state.date = state.date > today() ? today() : state.date;
     if (shouldRefresh('focus', Date.now(), loadInfo && loadInfo.at)) refresh(); else render();
@@ -3782,28 +3810,8 @@
     navigator.serviceWorker.register('sw.js').then(function (r) { swReg = r; }).catch(function () { /* offline shell is optional */ });
   }
 
-  // ---- 開機訓練提醒: about 2.5 seconds, tap to close; not shown when today's training is all done ----
-  function showLaunchReminder() {
-    if (!PREFS.launch || !state.cfg || !state.data || document.getElementById('launch')) return;
-    var start = state.data.settings && state.data.settings.trainStart;
-    if (!start) return;
-    var items = trainingReminder(today(), start, trainRowsAll(), dget('workouts'), zoneForPlan());
-    if (!items.length) return;
-    var lines = items.map(function (it) { return h('div', { class: 'li' }, (it.icon || '•') + ' ' + it.title + (it.minutes ? '　' + it.minutes + ' 分' : '')); });
-    var c = ctx(), early = c.tasks.filter(function (t) { return /晨間/.test(t.name || '') && isScheduled(t, today()); })[0];
-    if (weekdayOf(today()) >= 6 && early && !isDone(early, today(), c.idx) && new Date().getHours() < WEEKEND_EARLY_HOUR) {
-      lines.push(h('div', { class: 'li muted' }, '☀️ 假日早鳥：' + WEEKEND_EARLY_HOUR + ' 點前完成晨間鍛鍊 +' + WEEKEND_EARLY_COINS + ' ⭐'));
-      lines.push(h('div', { class: 'li muted' }, '👋 回歸獎勵：停了 ' + RETURN_GAP_DAYS + ' 天以上，再開始運動的第一天 +' + RETURN_COINS + ' ⭐（走路與飯前飯後運動不算）'));
-    }
-    var box = h('div', { id: 'launch', class: 'launch', role: 'status', onclick: closeLaunch }, h('div', { class: 'launchbox' }, h('b', null, '今天的訓練'), lines));
-    function closeLaunch() { if (box.parentNode) box.parentNode.removeChild(box); }
-    document.body.appendChild(box);
-    setTimeout(closeLaunch, 2500);
-  }
-
   if (/^\d{4}-\d{2}-\d{2}$/.test(qDiary || '') && qDiary <= today()) { var Ld = ledgerState(); Ld.pane = 'diary'; Ld.date = qDiary; state.tab = 'ledger'; if (state.cfg) loadLedger(); }
   render();
-  showLaunchReminder();
   if (location.hash === '#accum') setTimeout(function () { var el = document.getElementById('accum'); if (el) el.scrollIntoView(); }, 300);
   refresh();
 }());
